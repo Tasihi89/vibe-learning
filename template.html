@@ -192,8 +192,13 @@ button.trail-i:hover { color: var(--accent); }
 /* ---------- 选中一段：问 Claude、标记 ---------- */
 mark.hl { background: var(--marker); color: var(--marker-ink); border-radius: 2px; cursor: pointer; }
 tspan.hl { fill: var(--r-causes); font-weight: 700; cursor: pointer; }
-tspan.cm { text-decoration: underline; cursor: pointer; }
+/* SVG 里的字加不了 background（tspan 没有底色），只靠下划线的话颜色跟着字走，
+   在图上几乎看不出「这里被追问锚住了」。所以在字后面垫一块圆角色块，像马克笔扫过一道 */
+tspan.cm { cursor: pointer; }
 tspan.cm.on { fill: var(--accent); }
+rect.cm-bg { fill: color-mix(in srgb, var(--accent) 15%, var(--sheet)); pointer-events: none; }
+rect.cm-bg[data-tag] { fill: color-mix(in srgb, var(--te) 17%, var(--sheet)); }
+rect.cm-bg.on { fill: color-mix(in srgb, var(--accent) 34%, var(--sheet)); }
 .selbar { position: fixed; z-index: 50; display: flex; gap: 2px; padding: 4px; background: var(--ink); border-radius: 10px; box-shadow: var(--shadow); }
 .selbar button { border: 0; background: transparent; color: var(--paper); font-size: 13.5px; padding: 6px 12px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
 .selbar button:hover { background: color-mix(in srgb, var(--paper) 16%, transparent); }
@@ -1390,7 +1395,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function activate(t) {
     S.active = t || null;
     document.querySelectorAll('#rail .card').forEach((c) => c.classList.toggle('on', c.dataset.t === S.active));
-    document.querySelectorAll('#main .cm').forEach((s) => s.classList.toggle('on', s.dataset.t === S.active));
+    document.querySelectorAll('#main .cm, #main .cm-bg').forEach((s) => s.classList.toggle('on', s.dataset.t === S.active));
     layoutRail();
   }
   // 还没问出去的空备注，点到别处就不要了
@@ -1804,13 +1809,44 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       });
     }
   }
+  // 图上的字要垫一块底色才看得出被锚住了：SVG 的 tspan 没有 background，
+  // 只能自己插一个 rect 垫在 <text> 下面。位置要等 tspan 进了 DOM 才量得出来
+  function paintSVGCm(tspan) {
+    const textEl = tspan.closest('text');
+    const host = textEl && textEl.parentNode;
+    if (!host || typeof tspan.getBBox !== 'function') return;
+    let box;
+    try { box = tspan.getBBox(); } catch { return; }
+    if (!box || !box.width || !box.height) return;
+    const padX = 3;
+    const padY = 3;
+    const rect = document.createElementNS(SVG_NS, 'rect');
+    rect.setAttribute('class', 'cm-bg' + (tspan.classList.contains('on') ? ' on' : ''));
+    rect.setAttribute('x', box.x - padX);
+    rect.setAttribute('y', box.y - padY);
+    rect.setAttribute('width', box.width + padX * 2);
+    rect.setAttribute('height', box.height + padY * 2);
+    rect.setAttribute('rx', 5);
+    rect.dataset.t = tspan.dataset.t;
+    if (tspan.dataset.tag) rect.dataset.tag = tspan.dataset.tag;
+    host.insertBefore(rect, textEl);   // 垫在字下面，不能盖住字
+  }
   function applyAnchors(qa) {
     const root = answerOf(qa);
     if (!root) return;
     const full = root.textContent;
     for (const n of notesOn(qa.id)) {
       const r = locate(full, n.anchor);
-      if (r) wrapRange(root, r[0], r[1], (svg) => { const el = svg ? document.createElementNS(SVG_NS, 'tspan') : document.createElement('span'); el.setAttribute('class', 'cm' + (S.active === n.t ? ' on' : '')); el.dataset.t = n.t; if (colorOf(n.t)) el.dataset.tag = colorOf(n.t); return el; });
+      if (!r) continue;
+      wrapRange(root, r[0], r[1], (svg) => {
+        const el = svg ? document.createElementNS(SVG_NS, 'tspan') : document.createElement('span');
+        el.setAttribute('class', 'cm' + (S.active === n.t ? ' on' : ''));
+        el.dataset.t = n.t;
+        if (svg) el.dataset.fresh = '1';
+        if (colorOf(n.t)) el.dataset.tag = colorOf(n.t);
+        return el;
+      });
+      root.querySelectorAll('tspan.cm[data-fresh]').forEach((sp) => { delete sp.dataset.fresh; paintSVGCm(sp); });
     }
   }
   function selectionInfo() {
