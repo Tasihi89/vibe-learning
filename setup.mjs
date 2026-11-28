@@ -21,8 +21,17 @@ const DESKTOP = process.env.VIBE_LEARNING_DESKTOP || path.join(os.homedir(), 'De
 const APP = path.join(APP_DIR, NAME + '.app');
 const notes = [];
 
+if (process.platform === 'win32') {
+  // Windows 上没有 .app 这回事：图标、桌面和开始菜单的快捷方式交给 win/make-shortcut.mjs
+  const r = spawnSync(process.execPath, [path.join(HERE, 'win', 'make-shortcut.mjs')], { stdio: 'inherit' });
+  if (r.status !== 0) process.exit(r.status || 1);
+  console.log('');
+  console.log('装好了。桌面上双击「Vibe Learning」就能打开，开始菜单里也有一个。');
+  console.log('学习记录在 ' + DATA + '，更新版本时不会动它。');
+  process.exit(0);
+}
 if (process.platform !== 'darwin') {
-  console.error('Vibe Learning 目前只支持 Mac。');
+  console.error('Vibe Learning 支持 Mac 和 Windows。');
   process.exit(1);
 }
 

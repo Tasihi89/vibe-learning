@@ -20,7 +20,17 @@
 
 ## 安装
 
-需要一台 Mac，装好并登录了 [Claude Code](https://claude.com/claude-code)。
+**Windows 和 Mac 都行**，先装好 [Claude Code](https://claude.com/claude-code) 并登录一次。
+
+**Windows**：把仓库下载下来，在这个文件夹里打开 PowerShell，运行：
+
+```powershell
+.\install.ps1
+```
+
+它会把程序放到 `%LOCALAPPDATA%\Programs\VibeLearning\`，在桌面和开始菜单放「Vibe Learning」快捷方式，再打开首页。双击快捷方式就能用，不会弹黑框。
+
+**Mac**：需要一台 Mac，装好并登录了 [Claude Code](https://claude.com/claude-code)。
 
 **方法一（推荐）**：打开 Claude Code，把这句话发给它：
 
