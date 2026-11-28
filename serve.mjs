@@ -205,6 +205,8 @@ async function handle(req, res) {
     }
     case 'POST ask':
       return ask(req, res, dir);
+    case 'POST label':
+      return makeLabel(req, res, dir);
     case 'GET files':
       return json(res, 200, { files: listFiles(dir) });
     case 'GET file': {
@@ -436,6 +438,51 @@ function rev(dir) {
 }
 
 // ---------- 提问：交给本机的 AI，一行一行流回页面 ----------
+// ---------- 话题标签 ----------
+// 给一轮问答起一个短标签，作用像书里的章节名：学习者的提问往往很口语、铺垫很多，
+// 直接当地图节点或者目录条目太啰嗦。单独一次极短调用，不碰回答那套 JSON 格式
+// （那套很脆，多一个字段就容易丢图）；失败就当没有，页面退回显示原话。
+
+function labelPrompt(q, answer) {
+  return [
+    '给下面这轮问答起一个话题标签，作用像书里的章节名，以后翻回来能一眼认出讲了什么。',
+    '规矩：',
+    '- 6 到 14 个字。短的就短着写，不要为了凑字数加废话',
+    '- 名词短语，不要完整的句子；不要问号',
+    '- 不要「请问」「我想知道」「关于……的问题」这类套话',
+    '- 抓住他真正在问的那件事，别只写「学习方法」「中医知识」这种放哪儿都成立的泛词',
+    '- 只输出标签本身：不要引号、书名号、编号、解释',
+    '',
+    '【他的提问】',
+    q,
+    '',
+    answer ? '【回答的开头（只用来判断他到底在问什么）】\n' + answer : '',
+  ].filter(Boolean).join('\n');
+}
+
+function tidyLabel(t) {
+  let s = String(t || '').split('\n').map((x) => x.trim()).filter(Boolean)[0] || '';
+  s = s.replace(/^(标签|话题|标题)\s*[:：]\s*/, '');
+  s = s.replace(/^[「『“"'【\[（(]+/, '').replace(/[」』”"'】\]）)。，、；：!?？]+$/, '');
+  s = s.replace(/\s+/g, ' ').trim();
+  return s.length > 14 ? s.slice(0, 14) : s;
+}
+
+async function makeLabel(req, res, dir) {
+  const body = await readBody(req, res);
+  if (body === undefined) return;
+  const q = typeof body?.q === 'string' ? body.q.slice(0, 1500) : '';
+  const answer = typeof body?.answer === 'string' ? body.answer.slice(0, 1200) : '';
+  if (!q.trim()) return json(res, 400, { error: 'q' });
+  const run = runAgent({ prompt: labelPrompt(q, answer), cwd: dir, tools: 'none', effort: 'low' });
+  // 标签是锦上添花，不能挂太久：45 秒还没出来就当没有
+  const timer = setTimeout(() => run.kill(), 45000);
+  const r = await run.done;
+  clearTimeout(timer);
+  if (r.error) return json(res, 200, { label: '', error: r.error });
+  return json(res, 200, { label: tidyLabel(r.text) });
+}
+
 async function ask(req, res, dir) {
   const body = await readBody(req, res);
   if (body === undefined) return;
@@ -505,7 +552,7 @@ function runAgent(opts) {
   run.done.then(() => { set.delete(run); if (!set.size && RUNS.get(opts.cwd) === set) RUNS.delete(opts.cwd); });
   return run;
 }
-function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
+function startAgent({ prompt, cwd, tools, effort = CLAUDE_EFFORT, onDelta = () => {}, onStatus = () => {} }) {
   const env = { ...process.env };
   for (const k of SESSION_ENV) delete env[k];
   const t = CLAUDE_TOOLS[tools];
@@ -514,7 +561,7 @@ function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {
   const child = spawn('claude', [
     '-p', '--safe-mode', '--tools', t ? t[0] : '', ...access,
     '--strict-mcp-config', '--no-session-persistence',
-    '--model', CLAUDE_MODEL, '--effort', CLAUDE_EFFORT, '--system-prompt', SYSTEM + (t && !wide ? NARROW : ''),
+    '--model', CLAUDE_MODEL, '--effort', effort, '--system-prompt', SYSTEM + (t && !wide ? NARROW : ''),
     '--output-format', 'stream-json', '--include-partial-messages', '--verbose',
   ], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   let text = '';
