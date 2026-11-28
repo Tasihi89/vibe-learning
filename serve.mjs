@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import readline from 'node:readline';
-import { spawn, execFile } from 'node:child_process';
+import { spawn, spawnSync, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopic, codeRev, listTopics, listModels } from './render.mjs';
 
@@ -84,8 +84,17 @@ async function open(slug) {
     }
   }
   const url = BASE + '/' + (slug ? slug + '/' : '');
-  execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], () => {});
+  openUrl(url);
   console.log(`Vibe Learning：${url}`);
+}
+
+// 用系统默认浏览器打开。Windows 上 start 是 cmd 的内建命令，参数怎么摆都有坑，这里单独包一层。
+function openUrl(url) {
+  if (process.platform === 'win32') {
+    execFile('cmd.exe', ['/d', '/s', '/c', 'start', '""', url], { windowsHide: true }, () => {});
+    return;
+  }
+  execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], () => {});
 }
 
 async function stop(quiet) {
@@ -496,8 +505,194 @@ function sourceDirs(cwd) {
 // 从 Claude Code 里启动时会带上这些，传给子进程会让它以为自己是嵌套会话
 const SESSION_ENV = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_PID', 'CLAUDE_EFFORT'];
 
+// 怎么起 claude。-p 的参数里带空格和大段中文，Windows 上经 cmd 转一手会被拆坏，
+// 所以优先把 claude.cmd 这个 shim 背后的 js 入口挖出来，直接用 node 跑，绕开 shell。
+// VIBE_LEARNING_AGENT 可以换别的命令行 AI（那时走 shell）。
+function agentCommand() {
+  const custom = process.env.VIBE_LEARNING_AGENT;
+  if (custom) return { cmd: custom, args: [], shell: true };
+  if (process.platform !== 'win32') return { cmd: 'claude', args: [], shell: false };
+  const found = spawnSync('where.exe', ['claude.cmd'], { encoding: 'utf8', windowsHide: true });
+  const shim = String(found.stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0];
+  if (shim) {
+    try {
+      const text = fs.readFileSync(shim, 'utf8');
+      const m = text.match(/"([^"]*claude[^"]*\.(?:js|mjs|exe))"/i) || text.match(/([^\s"^]*claude[^\s"^]*\.(?:js|mjs|exe))/i);
+      if (m) {
+        const target = path.resolve(path.dirname(shim), m[1]);
+        if (/\.exe$/i.test(target)) return { cmd: target, args: [], shell: false };
+        return { cmd: process.execPath, args: [target], shell: false };
+      }
+    } catch { /* 读不了就退回 shell */ }
+  }
+  return { cmd: 'claude', args: [], shell: true };
+}
+
+// cmd 的引号规矩和别处不一样：带空格的参数要包双引号，内部的双引号要转成 ^"。
+function cmdQuote(s) {
+  const t = String(s);
+  return /[\s"]/.test(t) ? '"' + t.replace(/"/g, '^"') + '"' : t;
+}
+
 // 每个项目正在跑的 AI（开题、回答），删项目时先停掉
 const RUNS = new Map();
+
+// 用哪种后端：有 claude 就用 claude；没有就直连一个 OpenAI 兼容接口（DeepSeek / SiliconFlow 都行）。
+function agentMode() {
+  if (process.env.VIBE_LEARNING_AGENT) return 'cli';
+  if (process.platform === 'win32') {
+    const found = spawnSync('where.exe', ['claude.cmd'], { encoding: 'utf8', windowsHide: true });
+    if (String(found.stdout || '').trim()) return 'cli';
+  } else {
+    const found = spawnSync('sh', ['-lc', 'command -v claude'], { encoding: 'utf8' });
+    if (String(found.stdout || '').trim()) return 'cli';
+  }
+  return llmConfig() ? 'http' : 'cli';
+}
+
+// 接口配置依次看：数据目录下的 llm.json → 环境变量 → DSH 的 .credentials.yaml。
+function llmConfig() {
+  const j = readJson(path.join(ROOT, 'llm.json'));
+  if (j && typeof j === 'object' && j.apiKey && j.baseURL && j.model) return j;
+  const baseURL = process.env.VIBE_LEARNING_LLM_URL;
+  const model = process.env.VIBE_LEARNING_LLM_MODEL;
+  const apiKey = process.env.VIBE_LEARNING_LLM_KEY || process.env.DEEPSEEK_API_KEY;
+  if (baseURL && model && apiKey) return { baseURL, model, apiKey };
+  const home = process.env.DSH_HOME || 'D:\\Program\\DSH\\home';
+  try {
+    const y = fs.readFileSync(path.join(home, '.credentials.yaml'), 'utf8');
+    const key = (y.match(/^\s*DEEPSEEK_API_KEY:\s*(\S+)\s*$/m) || [])[1];
+    if (key) return { baseURL: 'https://api.deepseek.com', model: 'deepseek-chat', apiKey: key };
+  } catch { /* 没有 DSH 或读不到凭证 */ }
+  return null;
+}
+
+function startAgent(opts) {
+  return agentMode() === 'http' ? startHttpAgent(opts) : startCliAgent(opts);
+}
+
+// 接口那条路上，模型不一定老实按 NDJSON 输出。整段不是 JSON 行的话，包成一个文字块，
+// 页面至少能把回答显示出来，而不是一片空白。
+function asNdjson(text) {
+  const first = text.trim().split('\n').find((l) => l.trim()) ?? '';
+  if (first.trim().startsWith('{')) return text;
+  return JSON.stringify({ t: 'text', md: text }) + '\n';
+}
+
+// 直连接口：和 claude -p 那条路返回的东西一样，只是把 SSE 的增量转成 onDelta。
+// 直连接口这条路上，模型常常只肯写字、不肯画图。这段把两件事钉死：只许输出 NDJSON 行，
+// 而且第三行必须是一张带 <svg> 的 view。model 不肯画时再补一次，专门要图。
+const HTTP_RULES = `
+【备注卡片里：图要竖着画】
+卡片只有 300 宽，横着摆三个框一定挤。所以照这个画法：
+- viewBox 宽 300；框宽 240，左边留 20、右边留 40，一个框占满一行。
+- 框从上往下排，框高 44，框与框之间 34（留给箭头）；最多 3 个框。
+- 箭头竖直向下，从上一个框底边指向下一个框顶边，箭头旁只写 2 到 4 个字。
+- 框里第一行术语不超过 8 字，第二行白话不超过 12 字，字号 13。
+- 画布高度 = 框数×44 + (框数−1)×34 + 40。
+- 卡片里不分页、不画说明文字、不画高亮圈。
+
+【备注卡片里的图，另一套规矩】
+- 材料里写着「显示在侧栏的备注卡片里」时：viewBox 宽 300，字号 13，最多 2 个框。
+- 卡片里不画说明文字、不画高亮圈，只画框和一根箭头。
+- 框宽最多 120，两行字每行不超过 8 个字。
+- 宁可只写一句话、不画图，也不要塞满。
+
+【画图的硬约束，违反就会压字，必须照做】
+- 一张图最多 3 个主框。框里第一行是术语（不超过 8 个字），第二行是白话（不超过 14 个字）。
+- 先算宽：中文一个字约等于字号宽。框宽 = 最长那行字数 × 字号 + 24；框高 = 行数 × 24 + 20。
+- 框之间至少留 40px；框和画布边缘至少留 24px。
+- 所有文字必须落在框内，或者落在框外单独的空白带里；两条文字的最小间距 8px。
+- 箭头从框边出发，不穿字；箭头旁只写 2 到 6 个字的动作词。
+- 画布高度 = 最下面那个元素的底边 + 24，不许多留空白。
+- 拿不准就少画：宁可 2 个框，也不要 4 个框挤在一起。
+
+【输出规矩，违反就等于没回答】
+1. 整个回答只由若干行 JSON 组成，一行一个对象，不要代码块围栏，不要在 JSON 前后写任何话。
+2. 第一行是一句直接回答：{"t":"text","md":"……"}。
+3. 然后必须有且至少有一行是图：{"t":"view","kind":"steps","title":"……","alt":"……","steps":[{"say":"第 1 页"}],"svg":"<svg viewBox=\\"0 0 600 400\\">……</svg>"}。
+   讲的是一个过程、或图里超过三四样东西，用 kind:"steps"（宽 600，每页 <g data-say="N"> 里写那句话，元素按 data-step 分页）；
+   只讲一个关系、两三样东西，用 kind:"draw"（宽 720，viewBox="0 0 720 高"）。
+4. svg 里不写 width/height，字号 15-16，字不压字、不出边界；颜色用 var(--accent)、var(--marker)、var(--ink) 这些页面变量；不超过 12KB。
+5. 最后可以有一行收尾 text。不要再加别的格式。`;
+
+async function httpChat(cfg, messages, { stream = false } = {}) {
+  const r = await fetch(cfg.baseURL.replace(/\/+$/, '') + '/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + cfg.apiKey },
+    body: JSON.stringify({ model: cfg.model, stream, temperature: 0.3, messages }),
+  });
+  if (!r.ok) throw new Error((await r.text()).slice(0, 400));
+  return r;
+}
+
+// 没画图就再要一次，只要那一行 view。
+async function repairView(cfg, answer) {
+  try {
+    const r = await httpChat(cfg, [
+      { role: 'system', content: '你只画图。只输出一行 JSON，形如 {"t":"view","kind":"steps","title":"…","alt":"…","steps":[{"say":"第 1 页"}],"svg":"<svg viewBox=\\"0 0 600 400\\">…</svg>"}，不要别的任何字。svg 用 <rect>/<text>/<line>/<path>/<marker>，不写 width/height，字号 15，颜色写 var(--accent)、var(--ink)、var(--marker)。' },
+      { role: 'user', content: '把下面这段讲解画成一张图，分 3 到 5 页，边讲边画：\n\n' + answer.slice(0, 4000) },
+    ], { stream: false });
+    const j = await r.json();
+    const line = String(j.choices?.[0]?.message?.content ?? '').trim();
+    if (!/"t"\s*:\s*"view"/.test(line) || !/<svg/.test(line)) return '';
+    return line.startsWith('{') ? line : '';
+  } catch {
+    return '';
+  }
+}
+
+function startHttpAgent({ prompt, onDelta = () => {}, onStatus = () => {} }) {
+  const cfg = llmConfig();
+  if (!cfg) {
+    return {
+      done: Promise.resolve({ error: 'no_cli', message: '没有可用的 AI：装 Claude Code，或者在数据目录的 llm.json 里配一个接口。', text: '' }),
+      kill() {},
+    };
+  }
+  const ctrl = new AbortController();
+  let text = '';
+  const done = (async () => {
+    try {
+      const r = await httpChat(cfg, [
+        { role: 'system', content: SYSTEM + HTTP_RULES },
+        { role: 'user', content: prompt },
+      ], { stream: true });
+      if (!r.ok) return { error: 'upstream_error', message: (await r.text()).slice(0, 400), text };
+      const dec = new TextDecoder();
+      let buf = '';
+      for await (const chunk of r.body) {
+        buf += dec.decode(chunk, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i).trim();
+          buf = buf.slice(i + 1);
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (!data || data === '[DONE]') continue;
+          try {
+            const o = JSON.parse(data);
+            const d = o.choices?.[0]?.delta?.content;
+            if (d) { text += d; onDelta(d); }
+          } catch { /* 半行，等下一块 */ }
+        }
+      }
+      let out = text;
+      // 只肯写字、不肯画图时，再要一次那张图
+      if (!/"t"\s*:\s*"view"/.test(out) && !ctrl.signal.aborted) {
+        const extra = await repairView(cfg, out);
+        if (extra) {
+          out = out.trimEnd() + '\n' + extra + '\n';
+          onDelta('\n' + extra + '\n');
+        }
+      }
+      return { text: asNdjson(out), model: cfg.model };
+    } catch (e) {
+      return { error: e.name === 'AbortError' ? 'cancelled' : 'upstream_error', message: String(e.message || e), text };
+    }
+  })();
+  return { done, kill: () => ctrl.abort() };
+}
 function runAgent(opts) {
   const run = startAgent(opts);
   const set = RUNS.get(opts.cwd) ?? new Set();
@@ -505,18 +700,27 @@ function runAgent(opts) {
   run.done.then(() => { set.delete(run); if (!set.size && RUNS.get(opts.cwd) === set) RUNS.delete(opts.cwd); });
   return run;
 }
-function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
+function startCliAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
   const env = { ...process.env };
   for (const k of SESSION_ENV) delete env[k];
   const t = CLAUDE_TOOLS[tools];
   const wide = t && settings().readAnywhere === true;
   const access = !t ? [] : ['--allowedTools', wide ? READ_ANYWHERE + ',' + t[1] : t[1], ...sourceDirs(cwd).flatMap((d) => ['--add-dir', d]), '--permission-mode', 'dontAsk'];
-  const child = spawn('claude', [
+  const agent = agentCommand();
+  // 走 shell 时（找不到 claude 的 js 入口）参数里的空格和引号会被 cmd 拆坏，
+  // 那就把系统提示并进 stdin，只留简单的开关参数。
+  let sys = SYSTEM + (t && !wide ? NARROW : '');
+  let input = prompt;
+  if (agent.shell) { input = sys + '\n\n' + prompt; sys = ''; }
+  const args = [
     '-p', '--safe-mode', '--tools', t ? t[0] : '', ...access,
     '--strict-mcp-config', '--no-session-persistence',
-    '--model', CLAUDE_MODEL, '--effort', CLAUDE_EFFORT, '--system-prompt', SYSTEM + (t && !wide ? NARROW : ''),
+    '--model', CLAUDE_MODEL, '--effort', CLAUDE_EFFORT, ...(sys ? ['--system-prompt', sys] : []),
     '--output-format', 'stream-json', '--include-partial-messages', '--verbose',
-  ], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  ];
+  const child = agent.shell
+    ? spawn([agent.cmd, ...agent.args, ...args].map(cmdQuote).join(' '), { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: true, windowsHide: true })
+    : spawn(agent.cmd, [...agent.args, ...args], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: true });
   let text = '';
   let stderr = '';
   let settle;
@@ -525,7 +729,7 @@ function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {
   const finish = (o) => { if (!over) { over = true; settle(o); } };
   child.on('error', (e) => finish({ error: e.code === 'ENOENT' ? 'no_cli' : 'upstream_error', message: e.message, text }));
   child.stdin.on('error', () => {});
-  child.stdin.end(prompt);
+  child.stdin.end(input);
   child.stderr.on('data', (b) => { stderr = (stderr + b).slice(-4000); });
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
     let o;

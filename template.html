@@ -546,6 +546,15 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+/* ===== 2026-11-27 layout only: original palette untouched ===== */
+.top{ padding:12px 22px; }
+.a{ padding:38px 42px; gap:26px; max-width:720px; margin-left:auto; margin-right:auto; }
+.a > .a-text:first-child{ font-size:17px; line-height:1.9; }
+.a-text{ line-height:1.95; }
+.a-text p{ margin:0 0 1.05em; }
+.composer .grid{ padding-top:16px; padding-bottom:20px; }
+.ask-row{ border-radius:999px; padding:10px 10px 10px 20px; }
+#ask-input{ padding:8px 0; line-height:1.6; font-size:15.5px; }
 </style>
 
 <div class="app" id="app">
@@ -656,6 +665,46 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   // ---------- 图：每种一个画法 ----------
   const note = (n) => (n ? '<small>' + esc(n) + '</small>' : '');
   const pct = (x) => x.toFixed(2) + '%';
+
+  // 把图里的颜色收进我们的色板：灰的按明度归到文字几级，彩的按色相归到五个语义色。
+  // 模型随手挑的荧光绿、纯红，一律落回这套色，整页才不会花。
+  function toneMap(c) {
+    const s = String(c).trim();
+    if (!s || /^(none|transparent|currentcolor|inherit|url\(|var\()/i.test(s)) return '';
+    let r, g, b;
+    let m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+    if (m) {
+      let h = m[1];
+      if (h.length === 3) h = h.split('').map((x) => x + x).join('');
+      r = parseInt(h.slice(0, 2), 16); g = parseInt(h.slice(2, 4), 16); b = parseInt(h.slice(4, 6), 16);
+    } else {
+      m = /rgba?\(([^)]+)\)/i.exec(s);
+      if (!m) return '';
+      const p = m[1].split(',').map((x) => parseFloat(x));
+      r = p[0]; g = p[1]; b = p[2];
+    }
+    if (![r, g, b].every((x) => Number.isFinite(x))) return '';
+    const rn = r / 255, gn = g / 255, bn = b / 255;
+    const mx = Math.max(rn, gn, bn), mn = Math.min(rn, gn, bn);
+    const l = (mx + mn) / 2, d = mx - mn;
+    const sat = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+    if (sat < 0.14) {
+      if (l > 0.92) return '#FFFFFF';
+      if (l < 0.12) return '#111318';
+      if (l < 0.45) return '#16171B';
+      if (l < 0.72) return '#53565E';
+      return '#B9BCC4';
+    }
+    let h;
+    if (mx === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
+    else if (mx === gn) h = ((bn - rn) / d + 2) * 60;
+    else h = ((rn - gn) / d + 4) * 60;
+    if (h < 25 || h >= 330) return '#B3413A';
+    if (h < 70) return '#B4771A';
+    if (h < 165) return '#2E7D5B';
+    if (h < 265) return '#3A57D6';
+    return '#6B4FBB';
+  }
 
   const RENDER = {
     tree(v) {
@@ -783,12 +832,32 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const dots = ss.map((_, i) => '<button type="button" class="st-dot' + (i ? '' : ' on') + '" data-stgo="' + i + '" aria-label="第 ' + (i + 1) + ' 步"></button>').join('');
       return '<div class="st' + (layer ? ' layer' : '') + (says ? ' says' : '') + '">' + frames + (layer ? '<div class="st-pic">' + RENDER.draw(v) + '</div>' : '') + '<div class="st-bar"><button type="button" class="btn sm" data-stmove="-1" disabled>上一步</button><span class="st-dots">' + dots + '</span><button type="button" class="btn sm" data-stmove="1"' + (ss.length > 1 ? '' : ' disabled') + '>下一步</button></div></div>';
     },
-    // 自己画的图：清理掉脚本、外部资源，只留 SVG 本身
+    // 自己画的图：清理掉脚本、外部资源，只留 SVG 本身；再把它的颜色收进我们的色板
     draw(v) {
       const src = String(v.svg || '');
-      if (!window.DOMPurify || !/^\s*<svg[\s>]/i.test(src)) return '';
-      const svg = DOMPurify.sanitize(src, { USE_PROFILES: { svg: true, svgFilters: true }, FORBID_TAGS: ['style', 'image', 'foreignObject', 'a', 'script'] });
-      return '<div class="dw">' + svg + '</div>';
+      // 只要求写完了（流式期间是半截的，画出来会是一段英文报错）；格式不合法也照样画，
+      // 模型给的 SVG 经常少转义一个 &，用 HTML 解析器收下就行，别整张图丢掉。
+      if (!window.DOMParser || !/^\s*<svg[\s>]/i.test(src) || !/<\/svg>\s*$/i.test(src)) return '';
+      const clean = window.DOMPurify
+        ? DOMPurify.sanitize(src, { USE_PROFILES: { svg: true, svgFilters: true }, FORBID_TAGS: ['style', 'image', 'foreignObject', 'a', 'script'] })
+        : src;
+      const doc = new DOMParser().parseFromString('<div>' + clean + '</div>', 'text/html');
+      const root = doc.querySelector('svg');
+      if (!root) return '';
+      root.querySelectorAll('script, style, image, foreignObject, a').forEach((el) => el.remove());
+      root.querySelectorAll('*').forEach((el) => {
+        ['fill', 'stroke', 'stop-color', 'color'].forEach((a) => {
+          const val = el.getAttribute(a);
+          if (!val) return;
+          const nn = toneMap(val);
+          if (nn) el.setAttribute(a, nn);
+        });
+        const st = el.getAttribute('style');
+        if (st && /(fill|stroke|color)/i.test(st)) {
+          el.setAttribute('style', st.replace(/(#[0-9a-fA-F]{3,8}|rgba?\([^)]*\))/g, (m) => toneMap(m) || m));
+        }
+      });
+      return '<div class="dw">' + root.outerHTML + '</div>';
     },
     formula(v) {
       let tex = '<code>' + esc(v.tex) + '</code>';
