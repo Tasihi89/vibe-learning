@@ -167,6 +167,18 @@ button.trail-i:hover { color: var(--accent); }
 .fq { text-align: left; border: 1px solid var(--rule); background: var(--sheet); border-radius: 8px; padding: 9px 13px; font-size: 14.5px; cursor: pointer; color: var(--ink); line-height: 1.5; }
 .fq:hover { border-color: var(--accent); color: var(--accent); }
 .qa { margin: 0 0 36px; scroll-margin-top: 16px; }
+/* 问答上方的话题标签：把口语化的原话压成一句章节名，方便在地图和目录里认。
+   没有标签时是个虚线空位（旧数据都没标签，空着是常态，不能看着像出错），点一下自己写 */
+.qlab { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; min-height: 24px; }
+.qlab-name { border: 0; background: var(--accent-soft); color: var(--accent); font: 600 12.5px/1 var(--f-body); padding: 6px 10px; border-radius: 6px; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qlab-name:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.qlab-name.empty { background: none; border: 1px dashed var(--rule); color: var(--ink-3); font-weight: 400; }
+.qlab-name.empty:hover { border-color: var(--accent); color: var(--accent); }
+.qlab-by { font-style: normal; font-size: 10.5px; font-weight: 400; opacity: .6; margin-left: 5px; }
+.qlab-gen { border: 0; background: none; color: var(--ink-3); font-size: 12px; padding: 3px 5px; border-radius: 5px; cursor: pointer; }
+.qlab-gen:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.qlab-gen:disabled { opacity: .5; cursor: default; }
+.qlab-in {
 .q { font: 600 20px/1.45 var(--f-display); margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .a { background: var(--sheet); border: 1px solid var(--rule); border-radius: var(--r); box-shadow: var(--shadow); padding: 20px 22px; display: flex; flex-direction: column; gap: 18px; }
 .a > .a-text:first-child { font-size: 16.5px; }
@@ -1128,14 +1140,81 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       renderComposer();
     }
   }
+  function startEditLabel(id) {
+    const qa = qaById(id);
+    if (!qa) return;
+    const btn = document.querySelector('[data-labelset="' + CSS.escape(id) + '"]');
+    if (!btn) return;
+    const input = document.createElement('input');
+    input.className = 'qlab-in';
+    input.value = labelOf(qa);
+    input.maxLength = 20;
+    input.placeholder = '6 到 14 个字，像章节名';
+    btn.replaceWith(input);
+    input.focus();
+    input.select();
+    let done = false;
+    const commit = async (save) => {
+      if (done) return;
+      done = true;
+      const v = input.value.trim().slice(0, 20);
+      if (save) {
+        if (v) { qa.label = v; qa.labelBy = 'user'; } else { delete qa.label; delete qa.labelBy; }
+        await saveQA(qa);
+      }
+      renderStream();
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); commit(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); commit(false); }
+    });
+    input.addEventListener('blur', () => { if (!done) commit(true); });
+  }
+
+  function genLabel(btn) {
+    const id = btn.dataset.labelgen;
+    const qa = qaById(id);
+    if (!qa) return;
+    if (qa.labelBy === 'user' && !confirm('这个标签是你自己写的。用 AI 重新总结会盖掉它，继续吗？')) return;
+    btn.disabled = true;
+    btn.textContent = '总结中…';
+    makeLabel(qa, { force: true, manual: true }).finally(() => {
+      const again = document.querySelector('[data-labelgen="' + CSS.escape(id) + '"]');
+      if (again) { again.disabled = false; again.textContent = labelOf(qaById(id)) ? '重新总结' : '总结标签'; }
+    });
+  }
+
+  async function makeLabel(qa, opt = {}) {
+    if (!qa || !qa.q) return;
+    if (!opt.force && qa.labelBy === 'user') return;
+    const text = arr(qa.blocks).filter((b) => b.t === 'text' || b.t === 'fold').map((b) => String(b.md || '')).join('\n').slice(0, 1200);
+    try {
+      if (!S.label) return;
+      const r = await S.label(qa.q, text);
+      const lab = String(r && r.label || '').trim();
+      const cur = qaById(qa.id);
+      if (!cur) return;
+      if (!lab) { if (opt.manual) toast('这次没总结出来，换个时候再试。'); return; }
+      if (cur.labelBy === 'user' && !opt.force) return;
+      cur.label = lab;
+      cur.labelBy = 'ai';
+      renderStream();
+      saveQA(cur);
+    } catch {
+      if (opt.manual) toast('总结标签失败，检查一下服务。');
+    }
+  }
+
   async function settle(p, blocks, interrupted) {
     S.pending = null;
-    const qa = { id: newId(), at: now(), q: p.q, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, blocks, interrupted: interrupted || undefined };
+    const qa = { id: newId(), at: now(), q: p.q, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, blocks, interrupted: interrupted || undefined, label: p.label || undefined, labelBy: p.labelBy || undefined };
     for (const k of Object.keys(S.stepAt)) if (k.startsWith('pending:')) { S.stepAt[qa.id + ':' + k.slice(8)] = S.stepAt[k]; delete S.stepAt[k]; }
     S.qas.push(qa);
     if (S.draft && S.draft.t === p.t) S.draft = null;
     renderStream();
     await saveQA(qa);
+    // 答完了再起标签：拿完整回答做依据比只看问题准；它回来之前页面先显示原话
+    if (!qa.label && !interrupted) makeLabel(qa);
   }
 
   // ---------- 存储（本机服务，见 serve.mjs） ----------
@@ -1160,6 +1239,31 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   // class 后面跟什么都认（layer、says……）：以前只认 layer，话画在图里的一步步的图一重画（比如点「问 Claude」）就跳回第一页
   const keySteps = (h, key) => h.replace(/<div class="st(?: [^"]*)?">/, (m) => m.slice(0, -1) + ' data-key="' + esc(key) + '">');
   const keyedBlockHTML = (b, key) => (b && b.t === 'view' && b.kind === 'steps' ? keySteps(blockHTML(b, key), key) : blockHTML(b, key));
+  const labelOf = (qa) => String((qa && qa.label) || '').trim();
+  const CN_NUM = ['', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+  function labelled(list) {
+    const seen = new Map();
+    return list.map((qa) => {
+      const base = labelOf(qa);
+      if (!base) return { qa, text: short(qa.q, 20), mine: false };
+      const n = (seen.get(base) || 0) + 1;
+      seen.set(base, n);
+      return { qa, text: n > 1 ? base + '（' + (CN_NUM[n] || n) + '）' : base, mine: true };
+    });
+  }
+
+  function labelBar(qa) {
+    const lab = labelOf(qa);
+    const set = 'data-labelset="' + esc(qa.id) + '"';
+    if (lab) {
+      return '<div class="qlab"><button type="button" class="qlab-name"' + set + ' title="点一下改这个标签">' + esc(lab) +
+        (qa.labelBy === 'user' ? '<i class="qlab-by">自定</i>' : '') + '</button>' +
+        '<button type="button" class="qlab-gen" data-labelgen="' + esc(qa.id) + '" title="让它重新想一个">重新总结</button></div>';
+    }
+    return '<div class="qlab"><button type="button" class="qlab-name empty"' + set + ' title="点一下自己写一个">填写标签</button>' +
+      '<button type="button" class="qlab-gen" data-labelgen="' + esc(qa.id) + '" title="让它给这轮问答起个名字">总结标签</button></div>';
+  }
+
   function qaHTML(qa) {
     // 旧数据里「换个角度」加上的图，接在原回答后面
     const blocks = arr(qa.blocks).concat(...arr(qa.extra).map((ex) => arr(ex.blocks)));
@@ -1176,7 +1280,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const rt = inRetell ? '' : '<button type="button" class="ico rt' + (retellsOf(qa.id).length ? ' on' : '') + '" data-retell="' + esc(qa.id) + '" aria-label="复述" data-tip="复述">' + ICON_RETELL + '</button>';
     // 课程里：预先放好的笔记带 lesson；学习者在笔记某一块旁边问的（near），接在那一块后面，往里缩一点
     const cls = isLesson(qa) ? ' lesson' : !qa.thread && qa.near && COURSE() ? ' asked' : '';
-    return '<article class="qa' + cls + '" id="qa-' + esc(qa.id) + '" data-qa="' + esc(qa.id) + '"><div class="q">' + esc(qa.q) + '</div>' +
+    return '<article class="qa' + cls + '" id="qa-' + esc(qa.id) + '" data-qa="' + esc(qa.id) + '">' + labelBar(qa) + '<div class="q">' + esc(qa.q) + '</div>' +
       '<div class="a">' + inner + (qa.interrupted ? '<p class="hint">回答中断了，上面是收到的部分。</p>' : '') + rt + '</div></article>';
   }
   // 一页的问答。课程的开头那一页：这一集的标题，然后笔记一块一块排下来，分三段；
@@ -1276,7 +1380,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const draft = S.draft && S.draft.t === n.t;
     const count = qs.length + (pend ? 1 : 0);
     // 卡片里的一步步的图也记着翻到哪一页，和整页里同一个回答用同一个记号
-    let body = qs.map((q) => '<div class="cq">' + esc(q.q) + '</div><div class="ca">' + arr(q.blocks).map((b, i) => keyedBlockHTML(b, q.id + ':' + i)).join('') + '</div>').join('');
+    let body = qs.map((q) => '<div class="cq" title="' + esc(q.q) + '">' + esc(labelOf(q) || short(q.q, 30)) + '</div><div class="ca">' + arr(q.blocks).map((b, i) => keyedBlockHTML(b, q.id + ':' + i)).join('') + '</div>').join('');
     if (pend) body += '<div class="cq">' + esc(S.pending.q) + '</div><div class="ca" id="pending">' + pendingInner() + '</div>';
     const btns = (count > 1 ? '<span>' + count + ' 条问答</span>' : '<span></span>') +
       (draft && !pend ? '<button type="button" class="linkish" data-cancel>取消</button>' : qs.length ? '<span class="card-acts">' + cpickHTML(n.t, 'cpick') + delHTML(n.t) + '</span>' : '');
@@ -1617,7 +1721,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       width = Math.max(width, x + BW);
       html += '<div class="mblock' + (t ? '' : ' mb-root') + (t === S.page ? ' cur' : '') + '" data-t="' + esc(t) + '"' + tagAttr(t) + ' style="left:' + x + 'px;top:' + top + 'px;width:' + BW + 'px">' +
         '<button type="button" class="mb-h" data-go="' + esc(t) + '" title="' + esc(t ? (an ? an.text : '') : TOPIC.title) + '" style="height:' + HH + 'px"><span>' + esc(t ? '「' + plain(an ? an.text : '') + '」' : TOPIC.title) + '</span></button>' +
-        qs.map((q) => '<button type="button" class="mb-q" data-go="' + esc(t) + '" data-qa="' + esc(q.id) + '" title="' + esc(q.q) + '" style="height:' + RH + 'px"><span>' + esc(q.q) + '</span></button>').join('') + '</div>';
+        labelled(qs).map((x) => '<button type="button" class="mb-q" data-go="' + esc(t) + '" data-qa="' + esc(x.qa.id) + '" title="' + esc(x.qa.q) + '" style="height:' + RH + 'px"><span>' + esc(x.text) + '</span></button>').join('') + '</div>';
       if (t && headOf(t)) html += cpickHTML(t, 'mcpick').replace('<button ', '<button style="left:' + (x + BW - 26) + 'px;top:' + (top + (HH - 18) / 2) + 'px" ');
       let cursor = top;
       qs.forEach((q, i) => {
@@ -2090,6 +2194,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   document.addEventListener('click', (e) => {
     const x = e.target;
     // 删除备注：第一下变成「确定删除」，再点一下才删；点到别处就恢复
+    // 话题标签：点名字自己改，点按钮让它总结
+    const ls = x.closest('[data-labelset]');
+    if (ls) { startEditLabel(ls.dataset.labelset); return; }
+    const lg = x.closest('[data-labelgen]');
+    if (lg) { genLabel(lg); return; }
     const del = x.closest('[data-del]');
     if (del) { if (del.dataset.del === delArm) deleteNote(del.dataset.del); else armDelete(del.dataset.del); return; }
     disarmDelete();
@@ -2189,6 +2298,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 
   connectLocal().then((svc) => {
     S.sample = svc ? svc.sample : null;
+    S.label = svc ? svc.label : null;
     S.db = svc ? svc.db : null;
     S.files = svc ? svc.files : null;
     if (svc) {
@@ -2295,7 +2405,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (end.error) throw fail(end.error, { text: end.text || text, message: end.message });
       return { text: end.text || text };
     }
-    return { db, sample, files };
+    // 起标签：单独一次极短请求，跟回答那套格式无关
+    const label = (q, answer) => call('api/label', body('POST', { q, answer }));
+    return { db, sample, files, label };
   }
   // Claude Code 重新生成了学习页：手上没事就直接刷新，有没发出去的字就先提醒
   // 首页上写的那句话带在地址里（?ask=）：项目还是空的，就直接问它
