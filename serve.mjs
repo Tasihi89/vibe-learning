@@ -86,7 +86,7 @@ async function open(slug, question) {
   if (!st) {
     fs.mkdirSync(ROOT, { recursive: true });
     const log = fs.openSync(LOG_FILE, 'a');
-    spawn(process.execPath, [SELF, 'run'], { detached: true, stdio: ['ignore', log, log] }).unref();
+    spawn(process.execPath, [SELF, 'run'], { detached: true, windowsHide: true, stdio: ['ignore', log, log] }).unref();
     for (let i = 0; i < 50 && !st; i++) {
       await sleep(100);
       st = await status();
@@ -115,11 +115,32 @@ async function open(slug, question) {
       return;
     }
   }
-  execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [url.href], (err) => {
+  openBrowser(url.href);
+}
+
+// 用默认浏览器打开这个地址。Mac 用 open，Linux 用 xdg-open，Windows 用 rundll32（不经过 shell，地址里的 & 不会出问题）
+function openBrowser(href) {
+  console.log(`Vibe Learning：${href}`);
+  if (process.platform === 'win32') {
+    const tryOne = (i) => {
+      const plan = [
+        () => spawn('rundll32.exe', ['url.dll,FileProtocolHandler', href], { windowsHide: true, detached: true, stdio: 'ignore' }),
+        () => spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `start "" "${href}"`], { windowsHide: true, detached: true, stdio: 'ignore', windowsVerbatimArguments: true }),
+        () => spawn('explorer.exe', [href], { windowsHide: true, detached: true, stdio: 'ignore' }),
+      ][i];
+      if (!plan) return console.error(`浏览器没能自动打开。请打开这个地址：${href}`);
+      const c = plan();
+      c.on('error', () => tryOne(i + 1));
+      c.on('exit', (code) => { if (code) tryOne(i + 1); else c.unref(); });
+      setTimeout(() => { try { c.unref(); } catch { /* 已经退出 */ } }, 2000).unref();
+    };
+    return tryOne(0);
+  }
+  execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [href], (err) => {
     if (err) {
-      console.error(`浏览器没能自动打开。请打开这个地址：${url.href}`);
+      console.error(`浏览器没能自动打开。请打开这个地址：${href}`);
       process.exitCode = 1;
-    } else console.log(`Vibe Learning：${url.href}`);
+    }
   });
 }
 
@@ -503,7 +524,34 @@ async function ask(req, res, dir) {
 // 不用 `codex exec --json`：它只在一段话写完后才交出来，页面就没法边收边画。
 // tools：learn（回答问题：能读、能上网查，可写 files/ 和临时目录）、research（开题：能读、能上网查，不写）、none（不用工具）。
 // 返回 { done: Promise<{ text, model } 或 { error, message, text }>, kill }
-const CODEX = process.env.VIBE_LEARNING_CODEX || 'codex';
+// 怎么起 codex：Mac/Linux 直接 spawn `codex`；Windows 上它是 npm 的 .cmd 包装（Node 直接 spawn 会报 EINVAL），
+// 所以找到它包着的那个 codex.js 用 node 跑。环境变量 VIBE_LEARNING_CODEX 可以指定别的路径。
+function codexCommand() {
+  const custom = process.env.VIBE_LEARNING_CODEX;
+  if (custom) return /\.(c|m)?js$/i.test(custom) ? { cmd: process.execPath, pre: [custom] } : { cmd: custom, pre: [] };
+  if (process.platform !== 'win32') return { cmd: 'codex', pre: [] };
+  const dirs = String(process.env.PATH ?? '').split(path.delimiter).map((d) => d.replace(/^"|"$/g, '')).filter(Boolean);
+  for (const d of dirs) {
+    const js = path.join(d, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    if (fs.existsSync(js)) return { cmd: process.execPath, pre: [js] };
+  }
+  for (const d of dirs) {
+    const exe = path.join(d, 'codex.exe');
+    if (fs.existsSync(exe)) return { cmd: exe, pre: [] };
+  }
+  return { cmd: 'codex.cmd', pre: [], shell: true };
+}
+const CODEX = codexCommand();
+// Windows 上 child.kill 只结束外壳，codex 真正的进程会留着：连整棵树一起结束
+function killTree(child) {
+  if (process.platform === 'win32' && child.pid) {
+    try {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {});
+      return;
+    } catch { /* 落到下面 */ }
+  }
+  try { child.kill('SIGTERM'); } catch { /* 已经退出 */ }
+}
 // 换掉 Codex 默认的「写代码的助手」那一大段说明：页面上的它是导师，只按用户消息里的回答格式输出
 const SYSTEM = [
   '你在学习者自己电脑上的学习页面里当导师。回答格式、规则和材料都在用户消息里，严格照着做。',
@@ -554,7 +602,7 @@ function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {
   const model = typeof set.model === 'string' && set.model.trim() ? set.model.trim() : null;
   const effort = EFFORTS.includes(set.effort) ? set.effort : DEFAULT_EFFORT;
 
-  const child = spawn(CODEX, ['app-server'], { cwd: workdir, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(CODEX.cmd, [...CODEX.pre, 'app-server'], { cwd: workdir, env, stdio: ['pipe', 'pipe', 'pipe'], ...(CODEX.shell ? { shell: true, windowsHide: true } : {}) });
   let text = ''; // 正在写的这段话
   let final = ''; // 写完了的最后一段话
   let msgId = null;
@@ -569,7 +617,7 @@ function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {
     over = true;
     settle(o);
     try { child.stdin.end(); } catch { /* 已经关了 */ }
-    child.kill('SIGTERM');
+    killTree(child);
   };
 
   // JSON-RPC：一行一条

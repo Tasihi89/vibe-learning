@@ -34,7 +34,7 @@ main() {
   step() { printf '\n▶ %s\n' "$*"; }
   fail() { printf '\n✗ 没装好：%s\n' "$*" >&2; exit 1; }
 
-  [ "$(uname -s)" = "Darwin" ] || fail "Vibe Learning 目前只支持 Mac。"
+  [ "$(uname -s)" = "Darwin" ] || fail "这个脚本只给 Mac 用。Windows 上用 install.ps1（在这个文件夹里打开 PowerShell 运行）。"
 
   # 这个脚本所在的文件夹（用 curl … | bash 运行时没有）
   HERE=""

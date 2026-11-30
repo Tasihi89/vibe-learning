@@ -1,23 +1,31 @@
 ---
 name: vibe-learning
-description: 在 Mac 上打开 Vibe Learning，用本地学习页边讲边画，或协助用户配置、更新、排查和卸载。用户点名 $vibe-learning、要求用 Vibe Learning 学某个主题，或已在讨论该学习页并想开新题时使用。
+description: 在自己的电脑上（Mac / Windows）打开 Vibe Learning，用本地学习页边讲边画，或协助用户配置、更新、排查和卸载。用户点名 $vibe-learning、要求用 Vibe Learning 学某个主题，或已在讨论该学习页并想开新题时使用。
 ---
 
 # Vibe Learning
 
 这个 skill 所在的文件夹（这份 SKILL.md 所在的目录，一般是 `~/.codex/skills/vibe-learning`）就是整个程序。学是在浏览器的网页里学，Codex 只负责打开、更新、修问题。跟用户说话用中文、用大白话，不讲技术细节，除非他问。
 
-下面的命令里，`$VL` 指这份 SKILL.md 所在的文件夹。优先使用当前环境的 `node`。如果找不到，且安装器下载过专用 Node，请用 `~/.vibe-learning/_node/bin/node` 运行同一条命令。
+下面的命令里，`$VL` 指这份 SKILL.md 所在的文件夹。优先使用当前环境的 `node`。如果找不到，且安装器下载过专用 Node，Mac 上用 `~/.vibe-learning/_node/bin/node`，Windows 上用 `%USERPROFILE%\.vibe-learning\_node\node.exe` 运行同一条命令。
 
 使用当前会话已有的权限。本机服务默认监听 `127.0.0.1:4178`。如果沙箱确实拦住了请求的操作，并且宿主允许申请额外权限，只为这一步申请，说明需要访问的地址或目录。
 
 ## 打开
 
+Mac：
+
 ```
 open -a "Vibe Learning"
 ```
 
-它会在后台开好本机服务（`http://127.0.0.1:4178`），再在浏览器里打开首页。找不到这个应用，运行 `node "$VL/setup.mjs"` 重新做图标、打开首页。
+Windows（PowerShell 或 cmd）：
+
+```
+node "$env:USERPROFILE\.codex\skills\vibe-learning\serve.mjs"
+```
+
+它会在后台开好本机服务（`http://127.0.0.1:4178`），再在浏览器里打开首页。Mac 上找不到这个应用、Windows 上快捷方式坏了，运行 `node "$VL/setup.mjs"` 重新做快捷方式、打开首页。
 
 打开以后，用一两句话告诉他首页在浏览器里开好了。他是第一次用、或者问怎么用，照下面「怎么用」讲给他。
 
@@ -42,13 +50,21 @@ VIBE_QUESTION_END
 
 ## 更新
 
-拿到新版的文件夹后，运行新版文件夹里的 `install.sh`：
+拿到新版的文件夹后，运行新版文件夹里的安装脚本：
+
+Mac：
 
 ```
 bash <新版文件夹>/install.sh
 ```
 
-会把程序复制到 `~/.codex/skills/vibe-learning/`、重新做图标、重启服务，学习记录不动。如果 `$VL` 是用 git 装的（里面有 `.git`），直接 `bash "$VL/install.sh"` 就行，它会先拉最新的；不是的话，这样运行只会重新做图标、重启服务。跑完把最后那段「装好了」的话照着告诉他。
+Windows（PowerShell）：
+
+```
+powershell -ExecutionPolicy Bypass -File <新版文件夹>\install.ps1
+```
+
+会把程序复制到 `~/.codex/skills/vibe-learning/`（Windows 上是 `%USERPROFILE%\.codex\skills\vibe-learning\`）、重新做快捷方式、重启服务，学习记录不动。如果 `$VL` 是用 git 装的（里面有 `.git`），直接运行 `$VL` 里的安装脚本就行，它会先拉最新的；不是的话，这样运行只会重新做快捷方式、重启服务。跑完把最后那段「装好了」的话照着告诉他。
 
 ## 让它能读电脑上的文件
 
@@ -65,14 +81,14 @@ bash <新版文件夹>/install.sh
 - **点图标没反应、首页打不开**：运行 `node "$VL/serve.mjs"` 看它说什么；日志在 `~/.vibe-learning/server.log`。端口被占了，告诉他是哪个程序占的。
 - **页面上说「找不到 codex 命令」**：Codex 命令行换了位置或者重装过，运行 `node "$VL/setup.mjs"` 重新做图标。
 - **页面上说「Codex 没有登录」**：让他在终端运行 `codex login`，照提示登录。
-- **页面上说「连不上 OpenAI」**：先看终端里的 Codex 能不能用。他上网要开代理的话，让他打开代理；代理写在 `~/.zshrc` 里的，图标每次打开会自己读到，改过代理要重新点一下图标（服务已经开着的，先运行 `node "$VL/serve.mjs" stop`）。
+- **连不上 OpenAI**：先看终端里的 Codex 能不能用。他上网要开代理的话，让他打开代理，再重新点一下快捷方式（服务已经开着的，先运行 `node "$VL/serve.mjs" stop`）。Windows 上代理在「系统设置 → 网络和 Internet → 代理」里，改完同样重开一次。
 - **页面上说「设置里的模型用不了」**：`settings.json` 里的 `model` 写错了或者他的账号用不了，删掉或换一个。
 - **用量到上限**：等额度恢复再问。
 - **Codex 升级以后页面答不出来、一直转、报奇怪的错**：页面是通过 `codex app-server` 接 Codex 的，新版本可能改了接口。先看 `~/.vibe-learning/server.log`，再读 `$VL/AGENTS.md` 的「Codex 怎么接的」，照着改 `serve.mjs` 的 `startAgent()`。
 
 ## 卸载
 
-先 `node "$VL/serve.mjs" stop`，再删掉「应用程序」里的 `Vibe Learning.app`、桌面上的「Vibe Learning」快捷方式和 `$VL` 这个文件夹。学习记录在 `~/.vibe-learning/`，要不要删问他。
+先 `node "$VL/serve.mjs" stop`，再删掉桌面上的「Vibe Learning」快捷方式和 `$VL` 这个文件夹。Mac 上还有「应用程序」里的 `Vibe Learning.app`；Windows 上还有 `%LOCALAPPDATA%\Programs\Vibe Learning\` 这个文件夹。学习记录在 `~/.vibe-learning/`，要不要删问他。
 
 ## 改它
 
