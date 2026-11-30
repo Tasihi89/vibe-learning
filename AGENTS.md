@@ -18,7 +18,7 @@
 
 - **装**：`install.sh` 把这个文件夹复制到 `~/.codex/skills/vibe-learning/`（它本身就是一个 Codex skill，`SKILL.md` 在根目录），没有合适的 Node 就下载一份放进 `~/.vibe-learning/_node/`，再运行 `setup.mjs`：做 Mac 图标、桌面放快捷方式、打开首页。从新版的文件夹再运行一次 `install.sh` 就是更新。
 - **打开**：点「Vibe Learning」图标，或者 `node serve.mjs`，两者一样：服务没开就在后台开起来，再在浏览器里打开首页 `http://127.0.0.1:4178/`。服务一直开到关机。在 Codex 里输入 `$vibe-learning` 也行（照 `SKILL.md` 打开图标）。
-- **开新项目**。首页提交问题，或从聊天通过标准输入传给 `node serve.mjs --ask`。两个入口都用 `POST /api/new` 创建项目，然后打开 `/<项目>/#ask=<编码后的问题>`。页面取出问题，清掉地址里的 `ask`，开始回答。后台的 `prepareTopic` 另行生成标题、底稿和引导问题，写回 `topic.json` 后页面会更新。
+- **开新项目**。首页提交问题，或从聊天通过标准输入传给 `node serve.mjs --ask`。两个入口都用 `POST /api/new` 创建项目，然后打开 `/<项目>/#ask=<编码后的问题>`。页面取出问题，清掉地址里的 `ask`，开始回答。开题（`prepareTopic`：起标题、写底稿、想引导问题）要另起一个 agent，和第一个回答同时跑会互相抢，所以排到回答后面：`schedulePrepare` 先挂起，页面开问时 `holdPrepare` 压住，回答写完 `runPendingPrepare` 再放行；20 秒内没人问就自己开（`VIBE_LEARNING_PREPARE_IDLE_MS` 可改）。
 - **提问**：`template.html` 里的 `buildPrompt()` 把材料拼成一条消息：学习者是谁、项目、资料在哪、底稿、`answer-spec.md` 全文、这一页是怎么一路长出来的、这一页最近 5 个问答、是不是在备注卡片里问的、问题本身。发到 `api/ask`，服务用 `runAgent()` 起 `codex app-server`（学习者 Codex 的默认模型，思考力度 high）。回答是一行一个 JSON（文字块、图块），服务边收边转给页面，页面边收边画，写完存成 `data/qa/<id>.json`。
 - **AI 的文件和网络权限**。回答时沙箱允许写入项目的 `files/` 和系统临时目录，开题时使用只读模式。AI 可以用网页搜索，本地命令没有网络访问权限。默认提示词要求它只读当前项目和 `sources` 列出的路径，沙箱没有强制限定这个读取范围。`settings.json` 中的 `readAnywhere: true` 会去掉这条提示。见 `serve.mjs` 的 `startAgent()`。
 - **页面自己更新**：开着的页面每两秒问一次 `api/rev`。`template.html`、`home.html`、`answer-spec.md` 改了就刷新；`topic.json` 变了就重新取项目信息。
