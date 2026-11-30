@@ -150,9 +150,21 @@ async function stop(quiet) {
     if (!quiet) console.log('服务没在运行。');
     return;
   }
-  try { process.kill(st.pid); } catch { /* 已经退出 */ }
+  killPid(st.pid);
   for (let i = 0; i < 30 && (await status()); i++) await sleep(100);
   if (!quiet) console.log('服务已关闭。');
+}
+
+// 结束一个进程（连同它的子进程）。Windows 上 kill 只结束外壳，codex 会留成孤儿。
+function killPid(pid) {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    try {
+      spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {});
+      return;
+    } catch { /* 落到下面 */ }
+  }
+  try { process.kill(pid); } catch { /* 已经退出 */ }
 }
 
 // ---------- 服务 ----------
@@ -282,8 +294,9 @@ function homePage(course) {
 }
 
 // ---------- 开新项目 ----------
-// 学习者在首页写了一句话：马上建好项目，页面跳进去就开始回答这句话；
-// 同时在后台让 AI 起标题、写底稿、想几个可以接着问的问题，写好了页面自己换上
+// 学习者在首页写了一句话：马上建好项目，页面跳进去就开始回答这句话。
+// 起标题、写底稿、想几个可以接着问的问题要另起一个 agent；它和第一个回答同时跑会互相抢，
+// 首答会明显变慢，所以等第一个回答写完再做（见 schedulePrepare）。
 async function newTopic(req, res) {
   const body = await readBody(req, res);
   if (body === undefined) return;
@@ -307,28 +320,78 @@ async function newTopic(req, res) {
   };
   writeJson(path.join(dir, 'topic.json'), topic);
   fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
-  prepareTopic(dir, q).catch((e) => console.error(new Date().toISOString(), '开题', slug, e));
+  schedulePrepare(dir, q);
   return json(res, 200, { slug });
+}
+
+// ---------- 开题：排到第一个回答后面 ----------
+// 建好项目后，开题先排队：页面通常马上就问第一句，这时把开题压住（holdPrepare），等这条回答写完再放行
+// （runPendingPrepare）。要是 20 秒内没人问（只建了项目就走了），就自己开。
+const PENDING_PREPARE = new Map(); // 项目目录 -> { q, timer }
+const PREPARE_IDLE_MS = Number(process.env.VIBE_LEARNING_PREPARE_IDLE_MS) || 20000;
+function schedulePrepare(dir, q) {
+  clearPendingPrepare(dir);
+  const it = { q, timer: null };
+  it.timer = setTimeout(() => runPendingPrepare(dir), PREPARE_IDLE_MS);
+  it.timer.unref?.();
+  PENDING_PREPARE.set(dir, it);
+}
+function clearPendingPrepare(dir) {
+  const it = PENDING_PREPARE.get(dir);
+  if (it?.timer) clearTimeout(it.timer);
+  return it;
+}
+// 有人开始问了：开题让路，等回答写完
+function holdPrepare(dir) {
+  const it = PENDING_PREPARE.get(dir);
+  if (it?.timer) { clearTimeout(it.timer); it.timer = null; }
+}
+function runPendingPrepare(dir) {
+  const it = clearPendingPrepare(dir);
+  if (!it) return;
+  PENDING_PREPARE.delete(dir);
+  prepareTopic(dir, it.q).catch((e) => console.error(new Date().toISOString(), '开题', path.basename(dir), e));
 }
 
 // ---------- 删项目 ----------
 // 首页卡片上的「删除」：整个项目挪进数据目录的 _deleted/<日期时间>-<项目>/，首页就不列了；
 // 删错了，把它挪回数据目录、去掉前面的日期时间就回来了。还在给它开题、回答的 AI 先停掉。
 // 课程的一集不在这里删：它是照一门课的笔记做出来的，首页上也是一门课一张卡片
-function deleteTopic(res, slug) {
+async function deleteTopic(res, slug) {
   slug = String(slug ?? '');
   const dir = path.join(ROOT, slug);
   if (!SLUG.test(slug) || !fs.existsSync(path.join(dir, 'topic.json'))) return json(res, 404, { error: 'not_found' });
   if (readJson(path.join(dir, 'topic.json'))?.course) return json(res, 409, { error: 'course' });
   for (const run of RUNS.get(dir) ?? []) run.kill();
+  clearPendingPrepare(dir);
   const d = new Date();
   const p2 = (n) => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
   const to = path.join(ROOT, '_deleted', stamp + '-' + slug);
-  fs.mkdirSync(path.dirname(to), { recursive: true });
-  fs.renameSync(dir, to);
-  console.log(new Date().toISOString(), '删了项目', slug, '→', path.relative(ROOT, to));
-  return json(res, 200, { ok: true });
+  // 先让这个项目从首页消失：把 topic.json 改名（首页靠它判断项目在不在）。
+  // 整个文件夹不一定挪得动：Windows 上刚停掉的 codex 可能还把这个目录当工作目录，rename 会 EBUSY，
+  // 要等它彻底退出。所以先挪文件、再在后台慢慢把目录搬走，不卡住页面。
+  fs.renameSync(path.join(dir, 'topic.json'), path.join(dir, '.deleted.json'));
+  json(res, 200, { ok: true });
+  await moveAside(dir, to);
+}
+
+// 把删掉的项目目录挪进 _deleted/：被占用就等一会儿再试，最多 60 秒。
+// 挪好以后把 .deleted.json 改回 topic.json，这样「搬回数据目录、去掉日期前缀」还能撤销。
+async function moveAside(dir, to) {
+  for (let i = 0; i <= 120; i++) {
+    try {
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.renameSync(dir, to);
+      try { fs.renameSync(path.join(to, '.deleted.json'), path.join(to, 'topic.json')); } catch { /* 没有就算了 */ }
+      console.log(new Date().toISOString(), '删了项目', path.basename(dir), '→', path.relative(ROOT, to));
+      return;
+    } catch (e) {
+      if (!['EBUSY', 'EPERM', 'EACCES'].includes(e.code)) return console.error(new Date().toISOString(), '删项目', path.basename(dir), e.message);
+      if (i < 120) await sleep(500);
+      else console.error(new Date().toISOString(), '删项目', path.basename(dir), '目录一直被占用，留在原地：', dir);
+    }
+  }
 }
 
 function learner() {
@@ -512,9 +575,15 @@ async function ask(req, res, dir) {
   });
   // 学习者点了「停止」或关了页面
   res.on('close', () => run.kill());
-  const r = await run.done;
-  if (res.destroyed || res.writableEnded) return;
-  res.end(JSON.stringify(r.error ? { error: r.error, message: r.message, text: r.text } : { done: true, text: r.text, model: r.model }) + '\n');
+  // 这个项目已经开问了：开题（另起一个 agent）先让路，等这条回答写完再补标题和底稿
+  holdPrepare(dir);
+  try {
+    const r = await run.done;
+    if (res.destroyed || res.writableEnded) return;
+    res.end(JSON.stringify(r.error ? { error: r.error, message: r.message, text: r.text } : { done: true, text: r.text, model: r.model }) + '\n');
+  } finally {
+    runPendingPrepare(dir);
+  }
 }
 
 // ---------- 本机的 AI：Codex ----------
@@ -544,13 +613,8 @@ function codexCommand() {
 const CODEX = codexCommand();
 // Windows 上 child.kill 只结束外壳，codex 真正的进程会留着：连整棵树一起结束
 function killTree(child) {
-  if (process.platform === 'win32' && child.pid) {
-    try {
-      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {});
-      return;
-    } catch { /* 落到下面 */ }
-  }
-  try { child.kill('SIGTERM'); } catch { /* 已经退出 */ }
+  if (!child || !child.pid) { try { child?.kill?.('SIGTERM'); } catch { /* 已经退出 */ } return; }
+  killPid(child.pid);
 }
 // 换掉 Codex 默认的「写代码的助手」那一大段说明：页面上的它是导师，只按用户消息里的回答格式输出
 const SYSTEM = [
