@@ -63,7 +63,25 @@ curl -fsSL https://raw.githubusercontent.com/Tasihi89/vibe-learning/main/install
 
 ## 想用 Codex 或别的 AI
 
-现在只支持 Claude Code。整个程序只有一处在调用 Claude：`serve.mjs` 里的 `startAgent()`。想换成 Codex 或别的命令行 AI，把这个仓库交给你的 AI，让它先读 `AGENTS.md` 的「换成别的 AI」，照着改这一个函数就行。
+可以选择已登录的 Codex CLI 作为答题工具。需要 Node.js 18 或更新版本，以及支持 `codex exec --ignore-user-config` 的新版 Codex CLI。先克隆或下载本仓库，进入仓库目录，在终端运行：
+
+```sh
+export VIBE_LEARNING_PROVIDER=codex
+node serve.mjs run
+```
+
+Windows PowerShell 使用：
+
+```powershell
+$env:VIBE_LEARNING_PROVIDER = 'codex'
+node serve.mjs run
+```
+
+在浏览器打开 `http://127.0.0.1:4178/`。服务在前台运行，结束时在终端按 Ctrl+C。首次使用 Codex 时先运行 `codex login`。答题使用本机 Codex 登录和额度。CLI 命令不在 PATH 时，用 `VIBE_LEARNING_CODEX_BIN` 指定可执行文件，也可以用 `VIBE_LEARNING_CODEX_MODEL` 选择模型。Codex 的回答会在一段完整消息完成后显示。
+
+也可以在数据目录 `settings.json` 里加入 `"provider": "codex"`，再次启动服务后生效。环境变量优先，默认工具仍是 Claude Code。打开 `http://127.0.0.1:4178/__vl` 可以查看当前服务的 `provider`。
+
+Codex 使用项目资料工具，只读取项目目录内列在 `topic.json` 的 PDF、Markdown、文本和 TeX 资料，以及 `files/` 内的 Markdown 笔记。它不能执行命令，可以在 `files/` 创建新笔记，但不会覆盖已有笔记。读取 PDF 文字和图页需要 PATH 里分别有 Poppler 的 `pdftotext` 和 `pdftoppm`。现有的 `readAnywhere` 设置只适用于 Claude Code。
 
 ## 它是怎么运转的
 

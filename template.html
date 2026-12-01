@@ -617,6 +617,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     network: '连不上 Claude。先看看终端里的 Claude Code 能不能用；上网要开代理的话，打开代理再问一次。',
     upstream_error: '连接中断了。再问一次试试。',
   };
+  const CODEX_ERR = {
+    no_cli: '这台电脑上找不到 Codex CLI。装好后重新打开学习页。',
+    session_expired: 'Codex CLI 未登录。在终端运行 codex login，登录后再问。',
+    rate_limited: 'Codex 现在太忙，或者你的用量到上限了。过一会儿再试。',
+    network: '连不上 Codex。检查网络后再问。',
+  };
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
   if (window.DOMPurify) {
@@ -1121,7 +1127,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         else if (!$('ask-input').value) { $('ask-input').value = question; autosize(); }
         renderStream();
       }
-      if (code !== 'cancelled') toast(ERR[code] || ERR.upstream_error);
+      if (code !== 'cancelled') toast((e?.provider === 'codex' && CODEX_ERR[code]) || ERR[code] || ERR.upstream_error);
     } finally {
       clearInterval(tick);
       if (S.pending === p) S.pending = null;
@@ -2292,7 +2298,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         }
       } catch { throw fail(aborted() ? 'cancelled' : 'upstream_error', { text }); }
       if (!end) throw fail('upstream_error', { text });
-      if (end.error) throw fail(end.error, { text: end.text || text, message: end.message });
+      if (end.error) throw fail(end.error, { text: end.text || text, message: end.message, provider: end.provider });
       return { text: end.text || text };
     }
     return { db, sample, files };
