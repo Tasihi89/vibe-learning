@@ -37,11 +37,16 @@ if (!chrome) {
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 const col = (name) => { try { return fs.readdirSync(path.join(dir, 'data', name)).filter((n) => n.endsWith('.json')).map((n) => readJson(path.join(dir, 'data', name, n))).filter(Boolean); } catch { return []; } };
 const fixture = {
-  id: 'zz-check', at: '9999-01-01T00:00:00Z', q: '（排版检查用的样例：11 种图）',
-  marks: [{ start: 0, end: 5, text: '一句话回答' }],
-  qmarks: [{ start: 1, end: 5, text: '排版检查' }],
+  id: 'zz-check', at: '9999-01-01T00:00:00Z', q: '（排版检查用的样例：11 种图）含 **$x^2$** 和源码 `$y$`',
+  marks: [
+    { start: 0, end: 5, text: '一句话回答' }, { start: 42, end: 53, text: '$T_{p,q,2}$' },
+    { start: 185, end: 211, text: '能量公式E=mc2E = mc^2E=mc2E能量' },
+  ],
+  qmarks: [{ start: 1, end: 5, text: '排版检查' }, { start: 19, end: 28, text: '**$x^2$**' }],
   blocks: [
-    { t: 'text', md: '一句话回答，带 **加粗** 和 `代码`。' },
+    { t: 'text', md: '一句话回答，带 **加粗**、`代码 $x$`、价格 $5 and $6，以及 $T_{p,q,2}$、\\(x^2 + y^2\\) 与 $$\\int_0^1 x^2\\,dx = \\frac13$$。'
+      + '\n\n\\[' + 'a_1+a_2+a_3+a_4+'.repeat(14) + 'a_5\\]'
+      + '\n\n坏公式 $\\unknowncommand{x}$。\n\n~~~text\n代码块 $y$\n~~~' },
     // 自己画的图：带箭头 marker（id 会被改名）、一段混进来的脚本和外部图片（要被去掉）
     { t: 'view', kind: 'draw', title: '自己画的图', alt: '两个框，一个箭头', svg: '<svg viewBox="0 0 720 200" width="720" height="200"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--accent)"/></marker></defs><rect x="20" y="60" width="200" height="80" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="120" y="106" text-anchor="middle" font-size="16">你的电脑</text><line x1="220" y1="100" x2="480" y2="100" style="stroke:var(--accent);stroke-width:2" marker-end="url(#arrow)"/><rect x="480" y="60" width="220" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/><text x="590" y="106" text-anchor="middle" font-size="16">claude.ai</text><script>window.__BAD = 1</script><image href="http://example.com/x.png" x="0" y="0" width="10" height="10"/><rect onclick="window.__BAD = 2" x="0" y="0" width="5" height="5"/></svg>' },
     { t: 'view', kind: 'tree', title: '组成', root: { name: '一个很长很长的根节点名字用来测试换行', note: '一句很长的说明文字，看看会不会把框撑破，再长一点再长一点', children: [{ name: '子一', note: '说明', mark: true }, { name: '子二', children: [{ name: '孙一' }, { name: '孙二' }] }] } },
@@ -56,7 +61,7 @@ const fixture = {
     { t: 'view', kind: 'instance', title: '设置', rows: [{ label: '端口', value: '8080' }, { label: '一个很长的值', value: 'http://127.0.0.1:8080/index.html?some=very-long-query-string-to-test-wrapping' }] },
     { t: 'view', kind: 'timeline', events: [{ when: '2016-02', what: '事件', note: '说明' }, { when: '2020-11', what: '事件二' }] },
     { t: 'view', kind: 'scale', unit: '毫秒', log: true, items: [{ name: '本机', value: 0.1 }, { name: '同城', value: 5 }, { name: '另一个大洲的服务器', value: 180 }] },
-    { t: 'view', kind: 'formula', tex: 'E = mc^2', parts: [{ sym: 'E', means: '能量' }, { sym: 'c', means: '光速' }], read: '能量等于质量乘以光速的平方。' },
+    { t: 'view', kind: 'formula', title: '能量公式', tex: 'E = mc^2', parts: [{ sym: 'E', means: '能量' }, { sym: 'c', means: '光速' }], read: '能量等于质量乘以光速的平方。' },
     { t: 'saved', path: 'files/样例.md', note: '说明' },
     // 一步步的图、截图、折叠块（课程里用的）
     { t: 'view', kind: 'steps', title: '一步步', alt: '两步', steps: [{ svg: '<svg viewBox="0 0 720 120"><rect x="20" y="20" width="200" height="80" rx="10" style="fill:var(--accent-soft)"/><text x="120" y="66" text-anchor="middle">第一步</text></svg>', md: '第一步的说明' }, { svg: '<svg viewBox="0 0 720 120"><rect x="260" y="20" width="200" height="80" rx="10" style="fill:var(--marker)"/><text x="360" y="66" text-anchor="middle">第二步</text></svg>', md: '第二步的说明，长一点，看看会不会撑出框。' }] },
@@ -65,12 +70,12 @@ const fixture = {
     // 边讲边画：每页的话画在图里（data-say），上面不放说明；翻过去以后变淡
     { t: 'view', kind: 'steps', title: '边讲边画', alt: '三页，话在图里', steps: [{ say: '第一页的话' }, { say: '第二页的话' }, { say: '第三页的话' }], svg: '<svg viewBox="0 0 600 120"><g data-say="1"><text x="20" y="30">第一页的话</text></g><g data-step="2"><rect x="300" y="40" width="120" height="30" rx="6" style="fill:var(--accent-soft)"/></g><g data-say="2"><text x="20" y="60">第二页的话</text></g><g data-say="3"><text x="20" y="90">第三页的话</text></g></svg>' },
     { t: 'img', items: [{ src: 'media/样例.jpg', caption: '一张截图的说明，长一点看看换行' }, { src: 'media/样例二.jpg', caption: '第二张' }] },
-    { t: 'fold', kind: 'quiz', title: 'Q1　一道自测题，题目比较长，看看折起来的时候怎么换行', md: '答案。' },
+    { t: 'fold', kind: 'quiz', title: 'Q1　一道自测题，题目比较长，看看折起来的时候怎么换行 $x+y$', md: '答案。' },
   ],
 };
 // 两条备注：一条从样例回答的开头长出来、里面追问过一次；另一条是备注的备注
 const notes = [
-  { id: 'zz-n1', at: '9999-01-02T00:00:00Z', q: '备注里的第一个问题，问得比较长一点看看卡片里怎么换行', thread: 'zz-t1', anchor: { qa: 'zz-check', start: 0, end: 5, text: '一句话回答' },
+  { id: 'zz-n1', at: '9999-01-02T00:00:00Z', q: '备注里的第一个问题，问得比较长一点看看卡片里怎么换行', thread: 'zz-t1', anchor: { qa: 'zz-check', start: 0, end: 5, text: '一句话回答', mathText: '$T_{p,q,2}$' },
     blocks: [{ t: 'text', md: '备注卡片里的回答，一两句。' }, { t: 'view', kind: 'compare', items: [{ name: '方案一' }, { name: '方案二' }], rows: [{ aspect: '改了什么', values: ['一个网址', '两个端口'] }] }] },
   { id: 'zz-n2', at: '9999-01-03T00:00:00Z', q: '在备注里追问', thread: 'zz-t1', blocks: [{ t: 'text', md: '追问的回答。' }, { t: 'view', kind: 'flow', actors: [{ id: 'a', name: '浏览器' }, { id: 'b', name: '家里的路由器' }], steps: [{ title: '交给路由器', from: 'a', to: 'b' }, { title: '查路由表', at: 'b' }] },
     { t: 'view', kind: 'steps', title: '卡片里边讲边画', alt: '两页，话在图里', steps: [{ say: '卡片第一页' }, { say: '卡片第二页' }], svg: '<svg viewBox="0 0 300 80"><g data-say="1"><text x="10" y="30">卡片第一页</text></g><g data-say="2"><text x="10" y="60">卡片第二页</text></g></svg>' }] },
@@ -202,6 +207,40 @@ const runner = `<script>
   const steps = [
     () => checkStream(),
     () => {
+      const a = sample();
+      if (a.querySelectorAll('.a-text .vl-math-inline .katex').length !== 2) out.push({ where: '公式', kind: '行内公式没有全部渲染', detail: '' });
+      const displays = [...a.querySelectorAll('.vl-math-display')].filter((el) => !el.closest('.fm'));
+      if (displays.length !== 2 || displays.some((el) => !el.querySelector('.katex'))) out.push({ where: '公式', kind: '独立公式没有全部渲染', detail: '' });
+      if (displays[1] && displays[1].scrollWidth <= displays[1].clientWidth) out.push({ where: '公式', kind: '长公式没有在回答区横向滚动', detail: '' });
+      if (!a.textContent.includes('代码 $x$')) out.push({ where: '公式', kind: '代码行里的公式不应被解析', detail: '' });
+      if (!a.querySelector('pre code')?.textContent.includes('代码块 $y$')) out.push({ where: '公式', kind: '代码块里的公式不应被解析', detail: '' });
+      if (!a.textContent.includes('价格 $5 and $6')) out.push({ where: '公式', kind: '货币符号不应被解析', detail: '' });
+      if (!a.querySelector('.vl-math-inline code')?.textContent.startsWith('$')) out.push({ where: '公式', kind: '无法渲染的公式没有保留原文', detail: '' });
+      if (!a.querySelector('.vl-math-inline mark.hl')) out.push({ where: '公式', kind: '以前在公式上的标记没有重新定位', detail: '' });
+      if (!a.querySelector('.v-formula .vt mark.hl') || !a.querySelector('.v-formula .fm-parts mark.hl')) out.push({ where: '公式', kind: '跨过旧公式块的标记没有重新定位', detail: '' });
+      if (!question().querySelector('.vl-math-inline .katex')) out.push({ where: '公式', kind: '学习者问题里的行内公式没有渲染', detail: '' });
+      if (!question().querySelector('.vl-math-inline mark.hl') || !question().textContent.includes('源码 \\x60$y$\\x60')) out.push({ where: '公式', kind: '问题中的旧标记或反引号原文丢失', detail: '' });
+      const quote = document.querySelector('#rail .card[data-t="zz-t1"] .card-quote');
+      if (!quote?.querySelector('.vl-math-inline .katex')) out.push({ where: '公式', kind: '侧栏引用里的行内公式没有渲染', detail: '' });
+      const fold = a.querySelector('.fold-quiz > summary');
+      if (!fold?.querySelector('.vl-math-inline .katex')) out.push({ where: '公式', kind: '自测题标题里的行内公式没有渲染', detail: '' });
+    },
+    () => {
+      const a = sample();
+      const formula = a.querySelector('.a-text [role="math"]');
+      if (!formula) { out.push({ where: '公式', kind: '没有可选的公式', detail: '' }); return; }
+      const start = a.textContent.indexOf(formula.textContent);
+      selectText(a, start, start + formula.textContent.length);
+    },
+    () => {
+      const button = document.querySelector('#selbar [data-sb="note"]');
+      if (!button) { out.push({ where: '公式', kind: '公式选区没有追问按钮', detail: '' }); return; }
+      button.click();
+      const draft = document.querySelector('#rail .card.on');
+      if (!draft?.querySelector('.card-quote .katex')) out.push({ where: '公式', kind: '新追问的引用丢失公式', detail: '' });
+      draft?.querySelector('[data-cancel]')?.click();
+    },
+    () => {
       // 一张图分几页亮出来：只有一张图；第一页只有底子，翻一页多一样，只在第 2 页的那圈到第 3 页藏起来；最后停在第 2 页，看重画后还在不在
       const st = layer();
       if (!st) { out.push({ where: '一张图分几页亮', kind: '没画出来', detail: '' }); return; }
@@ -326,6 +365,8 @@ const runner = `<script>
       const c1 = document.querySelector('#rail .card[data-t="zz-t1"]');
       if (!c1.querySelector('[data-cpick]')) out.push({ where: '备注', kind: '卡片上没有标颜色的小圆圈', detail: '' });
       c1.querySelector('.card-quote').click();
+      const headQuote = document.querySelector('#main .q-quote');
+      if (!headQuote?.querySelector('.vl-math-inline .katex')) out.push({ where: '公式', kind: '备注页顶引用里的行内公式没有渲染', detail: '' });
     },
     () => {
       // 备注展开成整页
@@ -689,7 +730,7 @@ const runner = `<script>
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-check-'));
 const file = path.join(tmp, 'index.html');
-fs.writeFileSync(file, pageHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
+fs.writeFileSync(file, pageHtml.replace('<div class="app"', () => probe + '\n<div class="app"').replace(/<\/html>\s*$/, () => runner + '\n</html>\n'));
 
 let total = 0;
 for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000'], ['大屏', '2048,1100'], ['手机', '390,844']]) {
