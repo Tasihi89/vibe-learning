@@ -6,9 +6,7 @@
 //   node serve.mjs run        在前台运行（看日志、调试用）
 // 每个学习项目在数据目录下的 <项目>/ 里：topic.json 是项目本身，data/qa/ 是问答（一问一个 JSON 文件），
 // files/ 是页面上的 AI 存下的资料。
-// 页面里提问，走这台电脑上 Claude Code 的登录（claude -p），花的是它的额度。
-// 它能上网查；只读得到这个项目的文件夹和 topic.json 里 sources 写的路径（数据目录的 settings.json 里
-// readAnywhere 为 true 时，整台电脑都读得到）；只能往这个项目的 files/ 里写，不能运行命令。
+// 页面里提问，走这台电脑上 Claude Code 或 Codex CLI 的登录。
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,6 +15,7 @@ import readline from 'node:readline';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopic, codeRev, listTopics, listModels } from './render.mjs';
+import { startCodexAgent } from './codex-runner.mjs';
 
 // 数据目录和端口：环境变量 VIBE_LEARNING_HOME、VIBE_LEARNING_PORT 可以换（VISUAL_LEARNING_* 是旧名字，也认）
 const ROOT = process.env.VIBE_LEARNING_HOME || process.env.VISUAL_LEARNING_HOME || path.join(os.homedir(), '.vibe-learning');
@@ -27,10 +26,15 @@ const ALLOWED_HOSTS = [`${HOST}:${PORT}`, `localhost:${PORT}`];
 const LOG_FILE = path.join(ROOT, 'server.log');
 const SELF = fileURLToPath(import.meta.url);
 const APP = 'vibe-learning';
+const PROVIDER = process.env.VIBE_LEARNING_PROVIDER || settings().provider || 'claude';
+if (!['claude', 'codex'].includes(PROVIDER)) {
+  console.error('Vibe Learning 的 provider 应为 claude 或 codex。');
+  process.exit(1);
+}
 // 旧版本的服务也认，好把它换掉
 const OLD_APPS = ['visual-learning'];
 // 服务自己的代码改过，打开时就重启服务
-const CODE = String(Math.max(...['serve.mjs', 'render.mjs'].map((f) => fs.statSync(path.join(HERE, f)).mtimeMs)));
+const CODE = String(Math.max(...['serve.mjs', 'render.mjs', 'codex-runner.mjs', 'codex-materials.mjs'].map((f) => fs.statSync(path.join(HERE, f)).mtimeMs)));
 
 const COLS = ['qa'];
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
@@ -66,7 +70,7 @@ async function open(slug) {
     console.error(`端口 ${PORT} 被别的程序占用了。可以用环境变量 VIBE_LEARNING_PORT 换一个端口。`);
     process.exit(1);
   }
-  if (st && (st.app !== APP || st.code !== CODE)) {
+  if (st && (st.app !== APP || st.code !== CODE || (st.provider ?? 'claude') !== PROVIDER)) {
     await stop(true);
     st = null;
   }
@@ -123,7 +127,7 @@ async function handle(req, res) {
     if (req.method !== 'DELETE' && !String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: 'type' });
   }
   const url = new URL(req.url, BASE);
-  if (url.pathname === '/__vl') return json(res, 200, { app: APP, pid: process.pid, code: CODE });
+  if (url.pathname === '/__vl') return json(res, 200, { app: APP, pid: process.pid, code: CODE, provider: PROVIDER });
   // 页面用的几个开源库（Markdown、清理 HTML、公式），放在本机，不从网上取
   if (url.pathname.startsWith('/_vendor/') && req.method === 'GET') return sendVendor(res, url.pathname.slice(9));
   const parts = url.pathname.split('/').filter(Boolean);
@@ -458,7 +462,7 @@ async function ask(req, res, dir) {
   res.on('close', () => run.kill());
   const r = await run.done;
   if (res.destroyed || res.writableEnded) return;
-  res.end(JSON.stringify(r.error ? { error: r.error, message: r.message, text: r.text } : { done: true, text: r.text, model: r.model }) + '\n');
+  res.end(JSON.stringify(r.error ? { error: r.error, message: r.message, text: r.text, provider: PROVIDER } : { done: true, text: r.text, model: r.model }) + '\n');
 }
 
 // ---------- 本机的 AI ----------
@@ -499,7 +503,7 @@ const SESSION_ENV = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSIO
 // 每个项目正在跑的 AI（开题、回答），删项目时先停掉
 const RUNS = new Map();
 function runAgent(opts) {
-  const run = startAgent(opts);
+  const run = PROVIDER === 'codex' ? startCodexAgent(opts) : startAgent(opts);
   const set = RUNS.get(opts.cwd) ?? new Set();
   RUNS.set(opts.cwd, set.add(run));
   run.done.then(() => { set.delete(run); if (!set.size && RUNS.get(opts.cwd) === set) RUNS.delete(opts.cwd); });

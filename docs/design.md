@@ -74,6 +74,8 @@ Vibe Learning 的页面和回答为什么是现在这样。多数是在真实使
 
 ## 页面里的 AI
 
+可以通过 `VIBE_LEARNING_PROVIDER` 或 `settings.json` 选择 Codex CLI，默认使用 Claude Code。Codex 接收相同的回答格式，通过项目资料工具读取项目内已列出的资料和笔记，并在 `files/` 创建新笔记。禁用命令工具，CLI 使用只读 sandbox。为了对应 CLI 的 JSONL 事件，Codex 的完整消息在完成后交给页面，查询资料时仍显示状态。
+
 页面把问题发给服务，服务调本机的 `claude -p`，用学习者自己 Claude Code 的登录和额度。不读 CLAUDE.md、技能和 MCP（`--safe-mode --strict-mcp-config`），在项目目录里运行。
 
 - **能做的**：上网查；读这个项目的文件夹和 `topic.json` 里 `sources` 写的路径；往这个项目的 `files/` 里写。
