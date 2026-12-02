@@ -64,6 +64,8 @@ const fixture = {
     { t: 'view', kind: 'steps', title: '一张图分几页亮', alt: '三页', steps: [{ md: '第一页只有底子' }, { md: '第二页多出一个框，外面亮一圈' }, { md: '第三页再多一个框，亮的那圈没了' }], svg: '<svg viewBox="0 0 720 120"><rect x="20" y="20" width="200" height="80" rx="10" style="fill:var(--accent-soft)"/><g data-step="2"><rect x="260" y="20" width="200" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/></g><rect data-step="2-2" x="255" y="15" width="210" height="90" rx="12" style="fill:none;stroke:var(--marker);stroke-width:4"/><g data-step="3"><rect x="500" y="20" width="200" height="80" rx="10" style="fill:var(--marker)"/></g></svg>' },
     // 边讲边画：每页的话画在图里（data-say），上面不放说明；翻过去以后变淡
     { t: 'view', kind: 'steps', title: '边讲边画', alt: '三页，话在图里', steps: [{ say: '第一页的话' }, { say: '第二页的话' }, { say: '第三页的话' }], svg: '<svg viewBox="0 0 600 120"><g data-say="1"><text x="20" y="30">第一页的话</text></g><g data-step="2"><rect x="300" y="40" width="120" height="30" rx="6" style="fill:var(--accent-soft)"/></g><g data-say="2"><text x="20" y="60">第二页的话</text></g><g data-say="3"><text x="20" y="90">第三页的话</text></g></svg>' },
+    // 边讲边画（同位置叠放）：前面页的话与这一页重叠时必须藏起来，不能叠在一起看不清
+    { t: 'view', kind: 'steps', title: '边讲边画同位', alt: '三页，话叠在同一位置', steps: [{ say: '第一页的话' }, { say: '第二页的话' }, { say: '第三页的话' }], svg: '<svg viewBox="0 0 600 80"><g data-say="1"><text x="20" y="40">第一页的话</text></g><g data-say="2"><text x="20" y="40">第二页的话</text></g><g data-say="3"><text x="20" y="40">第三页的话</text></g></svg>' },
     { t: 'img', items: [{ src: 'media/样例.jpg', caption: '一张截图的说明，长一点看看换行' }, { src: 'media/样例二.jpg', caption: '第二张' }] },
     { t: 'fold', kind: 'quiz', title: 'Q1　一道自测题，题目比较长，看看折起来的时候怎么换行', md: '答案。' },
   ],
@@ -227,6 +229,38 @@ const runner = `<script>
         if (k) st.querySelector('[data-stmove="1"]').click();
         if (said() !== want[k]) out.push({ where: '边讲边画', kind: '第 ' + (k + 1) + ' 页的话不对', detail: '应该' + want[k] + '，实际' + said() });
       }
+      // 同位置叠放的 data-say：前面页的话与当前页重叠时藏起来
+      const stOv = sample().querySelectorAll('.st.says')[1];
+      if (!stOv) out.push({ where: '边讲边画同位', kind: '没画出来', detail: '' });
+      else {
+        const saidOv = () => ['1', '2', '3'].map((n) => { const el = stOv.querySelector('.st-pic [data-say="' + n + '"]'); return !el || getComputedStyle(el).visibility === 'hidden' ? '无' : el.classList.contains('st-said') ? '淡' : '新'; }).join('');
+        const wantOv = ['新无无', '无新无', '无无新'];
+        for (let k = 0; k < 3; k++) {
+          if (k) stOv.querySelector('[data-stmove="1"]').click();
+          if (saidOv() !== wantOv[k]) out.push({ where: '边讲边画同位', kind: '第 ' + (k + 1) + ' 页的话不对', detail: '应该' + wantOv[k] + '，实际' + saidOv() });
+        }
+      }
+      // 主流里所有边讲边画（含真实问答里的图）：翻到每一页时，可见的 data-say 不能互相重叠
+      document.querySelectorAll('#main .st.says').forEach((s) => {
+        const dots = s.querySelectorAll('.st-dot');
+        for (let k = 0; k < dots.length; k++) {
+          dots[k].click();
+          const vis = [...s.querySelectorAll('.st-pic [data-say]')].filter((el) => getComputedStyle(el).visibility !== 'hidden').map((el) => ({ say: el.getAttribute('data-say'), r: el.getBoundingClientRect() }));
+          let bad = null;
+          for (let i = 0; i < vis.length && !bad; i++) {
+            for (let j = i + 1; j < vis.length && !bad; j++) {
+              if (vis[i].say === vis[j].say) continue;
+              const a = vis[i].r, b = vis[j].r;
+              if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 3 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 3) {
+                bad = 'data-say=' + vis[i].say + ' 与 ' + vis[j].say;
+              }
+            }
+          }
+          if (bad) out.push({ where: '边讲边画', kind: '翻到第 ' + (k + 1) + ' 页时图里的话重叠在一起', detail: bad });
+        }
+        const first = s.querySelector('[data-stgo="0"]');
+        if (first) first.click();
+      });
       // 停在第 2 页，侧栏卡片里的那张也翻到第 2 页：看重画（标记、点「问 Claude」）后还在不在
       st.querySelector('[data-stgo="1"]').click();
       const cst = cardSays();
