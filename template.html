@@ -1971,18 +1971,41 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     st.querySelectorAll('.st-dot').forEach((d, i) => d.classList.toggle('on', i === k));
     st.querySelector('[data-stmove="-1"]').disabled = k === 0;
     st.querySelector('[data-stmove="1"]').disabled = k === frames.length - 1;
+    const cur = k + 1;
+    const stepRange = (attr) => {
+      const m = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(attr || '');
+      return m ? [+m[1], m[2] != null ? +m[2] : null] : null;
+    };
     // 图里标着 data-step 的：「2」第 2 页起出来，「2-3」只在第 2 到 3 页
     st.querySelectorAll('.st-pic [data-step]').forEach((el) => {
-      const m = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(el.getAttribute('data-step'));
-      if (m) el.classList.toggle('st-off', k + 1 < +m[1] || (m[2] != null && k + 1 > +m[2]));
+      const r = stepRange(el.getAttribute('data-step'));
+      if (r) el.classList.toggle('st-off', cur < r[0] || (r[1] != null && cur > r[1]));
     });
-    // 图里的话标着 data-say="3"：第 3 页出来，翻过去以后变淡
-    st.querySelectorAll('.st-pic [data-say]').forEach((el) => {
-      const n = parseInt(el.getAttribute('data-say'), 10);
-      if (!n) return;
-      el.classList.toggle('st-off', k + 1 < n);
-      el.classList.toggle('st-said', k + 1 > n);
-    });
+    // 图里的话标着 data-say="3"：第 3 页出来，翻过去以后变淡；若前面页的话和后面页叠在同一位置，藏起来免得叠字
+    const says = [...st.querySelectorAll('.st-pic [data-say]')].map((el) => {
+      const r = stepRange(el.getAttribute('data-say'));
+      if (!r) return null;
+      const sr = el.hasAttribute('data-step') ? stepRange(el.getAttribute('data-step')) : null;
+      const out = cur < r[0] || (r[1] != null && cur > r[1]) || (sr ? cur < sr[0] || (sr[1] != null && cur > sr[1]) : false);
+      return { el, from: r[0], out };
+    }).filter(Boolean);
+    const active = says.filter((s) => !s.out);
+    const rects = new Map(active.map((s) => [s, s.el.getBoundingClientRect()]));
+    const overlaps = (a, b) => a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+      Math.min(a.right, b.right) - Math.max(a.left, b.left) > 3 &&
+      Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 3;
+    const shown = [];
+    const covered = new Set();
+    for (const s of [...active].reverse().sort((a, b) => b.from - a.from)) {
+      const r = rects.get(s);
+      if (s.from < cur && shown.some((o) => overlaps(r, o))) covered.add(s);
+      else shown.push(r);
+    }
+    for (const s of says) {
+      const off = s.out || covered.has(s);
+      s.el.classList.toggle('st-off', off);
+      s.el.classList.toggle('st-said', !off && cur > s.from);
+    }
     if (st.dataset.key) S.stepAt[st.dataset.key] = k;
     if (!quiet) layoutRail();
   }
