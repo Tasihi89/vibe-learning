@@ -62,6 +62,18 @@ bash ~/Desktop/vibe-learning-codex/install.sh
 - **更新**：拿到新版的文件夹后，在 Codex 里说「更新 Vibe Learning」，或者运行新版文件夹里的 `install.sh`。学习记录不动。
 - **卸载**：在 Codex 里说「卸载 Vibe Learning」。
 
+## 在 Windows 上只用问答
+
+如果已经有 Node 18+ 和已登录的 Codex CLI，可以从这个分支的目录用 PowerShell 启动：
+
+```powershell
+$env:VIBE_LEARNING_CODEX_BACKEND = 'exec'
+# 如果 codex.exe 不在 PATH，先设 $env:VIBE_LEARNING_CODEX 为它的完整路径
+node serve.mjs run
+```
+
+打开 <http://127.0.0.1:4178/>。这个模式不开文件工具或网页搜索，图等回答写完再显示。它也用来生成新项目的标题和引导问题。它不装快捷方式；未设置 `VIBE_LEARNING_CODEX_BACKEND` 时还是走原来的 `app-server`。
+
 ## 它是怎么运转的
 
 ```

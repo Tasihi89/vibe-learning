@@ -18,6 +18,7 @@ import os from 'node:os';
 import readline from 'node:readline';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { startExec } from './codex-exec.mjs';
 import { HERE, SLUG, embed, renderTopic, codeRev, listTopics, listModels } from './render.mjs';
 
 // 数据目录和端口：环境变量 VIBE_LEARNING_HOME、VIBE_LEARNING_PORT 可以换（VISUAL_LEARNING_* 是旧名字，也认）
@@ -33,7 +34,7 @@ const APP = 'vibe-learning';
 // 旧版本的服务也认，好把它换掉
 const OLD_APPS = ['visual-learning'];
 // 服务自己的代码改过，打开时就重启服务
-const CODE = String(Math.max(...['serve.mjs', 'render.mjs'].map((f) => fs.statSync(path.join(HERE, f)).mtimeMs)));
+const CODE = String(Math.max(...['serve.mjs', 'render.mjs', 'codex-exec.mjs'].map((f) => fs.statSync(path.join(HERE, f)).mtimeMs)));
 
 const COLS = ['qa'];
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
@@ -476,7 +477,7 @@ async function ask(req, res, dir) {
   if (body === undefined) return;
   const turns = Array.isArray(body?.turns) ? body.turns.filter((t) => t && typeof t.content === 'string') : [];
   if (!turns.length) return json(res, 400, { error: 'turns' });
-  const useTools = body.tools !== false;
+  const useTools = !USE_EXEC && body.tools !== false;
   if (useTools) fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
 
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -500,10 +501,11 @@ async function ask(req, res, dir) {
 // 每次提问（开题也一样）起一个 `codex app-server`，用 JSON-RPC 走标准输入输出：
 //   initialize → config/read、skills/list（找出要关掉的 MCP 和技能）→ thread/start（临时会话，不存记录）→ turn/start
 // 它边写边发 item/agentMessage/delta，转给页面；turn/completed 以后关掉进程。
-// 不用 `codex exec --json`：它只在一段话写完后才交出来，页面就没法边收边画。
+// 可用 VIBE_LEARNING_CODEX_BACKEND=exec 改用无工具的 exec 入口；回答写完再交给页面。
 // tools：learn（回答问题：能读、能上网查，可写 files/ 和临时目录）、research（开题：能读、能上网查，不写）、none（不用工具）。
 // 返回 { done: Promise<{ text, model } 或 { error, message, text }>, kill }
 const CODEX = process.env.VIBE_LEARNING_CODEX || 'codex';
+const USE_EXEC = process.env.VIBE_LEARNING_CODEX_BACKEND === 'exec';
 // 换掉 Codex 默认的「写代码的助手」那一大段说明：页面上的它是导师，只按用户消息里的回答格式输出
 const SYSTEM = [
   '你在学习者自己电脑上的学习页面里当导师。回答格式、规则和材料都在用户消息里，严格照着做。',
@@ -530,7 +532,16 @@ const SESSION_ENV = /^CODEX_(SANDBOX|THREAD_ID|TURN_ID|SESSION|INTERNAL|CI$|MANA
 // 每个项目正在跑的 AI（开题、回答），删项目时先停掉
 const RUNS = new Map();
 function runAgent(opts) {
-  const run = startAgent(opts);
+  const setOpts = USE_EXEC ? settings() : null;
+  const run = setOpts
+    ? startExec({
+        command: CODEX, prompt: opts.prompt, onDelta: opts.onDelta,
+        model: typeof setOpts.model === 'string' ? setOpts.model.trim() : '',
+        effort: EFFORTS.includes(setOpts.effort) ? setOpts.effort : DEFAULT_EFFORT,
+        env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !SESSION_ENV.test(k))),
+        offFeatures: OFF_FEATURES, errorCode,
+      })
+    : startAgent(opts);
   const set = RUNS.get(opts.cwd) ?? new Set();
   RUNS.set(opts.cwd, set.add(run));
   run.done.then(() => { set.delete(run); if (!set.size && RUNS.get(opts.cwd) === set) RUNS.delete(opts.cwd); });
