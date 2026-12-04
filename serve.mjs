@@ -19,6 +19,8 @@ import readline from 'node:readline';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopic, codeRev, listTopics, listModels } from './render.mjs';
+import { startCodex } from './codex-agent.mjs';
+import { openBrowser, killProcessTree } from './platform.mjs';
 
 // 数据目录和端口：环境变量 VIBE_LEARNING_HOME、VIBE_LEARNING_PORT 可以换（VISUAL_LEARNING_* 是旧名字，也认）
 const ROOT = process.env.VIBE_LEARNING_HOME || process.env.VISUAL_LEARNING_HOME || path.join(os.homedir(), '.vibe-learning');
@@ -33,7 +35,7 @@ const APP = 'vibe-learning';
 // 旧版本的服务也认，好把它换掉
 const OLD_APPS = ['visual-learning'];
 // 服务自己的代码改过，打开时就重启服务
-const CODE = String(Math.max(...['serve.mjs', 'render.mjs'].map((f) => fs.statSync(path.join(HERE, f)).mtimeMs)));
+const CODE = String(Math.max(...['serve.mjs', 'render.mjs', 'codex-agent.mjs', 'platform.mjs'].map((f) => fs.statSync(path.join(HERE, f)).mtimeMs)));
 
 const COLS = ['qa'];
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
@@ -86,7 +88,8 @@ async function open(slug, question) {
   if (!st) {
     fs.mkdirSync(ROOT, { recursive: true });
     const log = fs.openSync(LOG_FILE, 'a');
-    spawn(process.execPath, [SELF, 'run'], { detached: true, stdio: ['ignore', log, log] }).unref();
+    spawn(process.execPath, [SELF, 'run'], { detached: true, windowsHide: true, stdio: ['ignore', log, log] }).unref();
+    fs.closeSync(log);
     for (let i = 0; i < 50 && !st; i++) {
       await sleep(100);
       st = await status();
@@ -115,7 +118,7 @@ async function open(slug, question) {
       return;
     }
   }
-  execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [url.href], (err) => {
+  openBrowser(url.href, (err) => {
     if (err) {
       console.error(`浏览器没能自动打开。请打开这个地址：${url.href}`);
       process.exitCode = 1;
@@ -129,7 +132,7 @@ async function stop(quiet) {
     if (!quiet) console.log('服务没在运行。');
     return;
   }
-  try { process.kill(st.pid); } catch { /* 已经退出 */ }
+  killProcessTree(st.pid);
   for (let i = 0; i < 30 && (await status()); i++) await sleep(100);
   if (!quiet) console.log('服务已关闭。');
 }
@@ -500,7 +503,8 @@ async function ask(req, res, dir) {
 // 每次提问（开题也一样）起一个 `codex app-server`，用 JSON-RPC 走标准输入输出：
 //   initialize → config/read、skills/list（找出要关掉的 MCP 和技能）→ thread/start（临时会话，不存记录）→ turn/start
 // 它边写边发 item/agentMessage/delta，转给页面；turn/completed 以后关掉进程。
-// 不用 `codex exec --json`：它只在一段话写完后才交出来，页面就没法边收边画。
+// `codex exec --json` 也提供事件流；事件流不等于回答文字增量，需按目标 CLI 版本验证消息粒度。
+// 本实现使用 app-server 的文字增量事件支持边收边画；Windows 后端还接入宿主文件工具。
 // tools：learn（回答问题：能读、能上网查，可写 files/ 和临时目录）、research（开题：能读、能上网查，不写）、none（不用工具）。
 // 返回 { done: Promise<{ text, model } 或 { error, message, text }>, kill }
 const CODEX = process.env.VIBE_LEARNING_CODEX || 'codex';
@@ -537,6 +541,18 @@ function runAgent(opts) {
   return run;
 }
 function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
+  if (process.platform === 'win32') {
+    const set = settings();
+    const topic = readJson(path.join(cwd, 'topic.json'));
+    const sources = (Array.isArray(topic?.sources) ? topic.sources : []).flatMap(s => {
+      if (typeof s?.path !== 'string') return [];
+      const file = s.path.replace(/^~(?=[\\/]|$)/, os.homedir());
+      if (!path.isAbsolute(file)) return [];
+      try { return [fs.statSync(file).isDirectory() ? file : path.dirname(file)]; } catch { return []; }
+    }).slice(0, 8);
+    return startCodex({ prompt, cwd, tools, onDelta, onStatus, sourceDirs: sources,
+      wide: set.readAnywhere === true, model: set.model, effort: EFFORTS.includes(set.effort) ? set.effort : DEFAULT_EFFORT });
+  }
   const mode = tools === 'learn' || tools === 'research' ? tools : 'none';
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (SESSION_ENV.test(k)) delete env[k];

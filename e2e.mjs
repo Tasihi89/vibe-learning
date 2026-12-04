@@ -3,13 +3,17 @@
 // 会真的问一次、开一次题，花学习者的额度。用临时数据目录另起一个服务来测，见 AGENTS.md。
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 const [base, q, outDir, waitSec = '150'] = process.argv.slice(2);
-const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const prof = fs.mkdtempSync(outDir + '/prof-');
-const p = spawn(chrome, ['--headless=new', '--remote-debugging-port=9333', '--user-data-dir=' + prof, '--window-size=1500,950', 'about:blank'], { stdio: 'ignore' });
+const chrome = process.env.CHROME || ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(p => fs.existsSync(p));
+if (!chrome) throw new Error('Chrome not found');
+fs.mkdirSync(outDir, { recursive: true });
+const prof = fs.mkdtempSync(path.resolve(outDir) + '/prof-');
+const p = spawn(chrome, ['--headless=new', '--remote-debugging-port=9333', '--user-data-dir=' + prof, '--window-size=1500,950', 'about:blank'], { stdio: 'ignore', windowsHide: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let tabs;
 for (let i = 0; i < 50; i++) { try { tabs = await (await fetch('http://127.0.0.1:9333/json')).json(); if (tabs.length) break; } catch {} await sleep(200); }
+if (!tabs?.some(t => t.type === 'page')) { p.kill(); throw new Error('Test browser did not start'); }
 const ws = new WebSocket(tabs.find((t) => t.type === 'page').webSocketDebuggerUrl);
 await new Promise((r) => ws.addEventListener('open', r));
 let id = 0; const pend = new Map();
@@ -31,9 +35,12 @@ for (;;) {
   const st = await ev(`JSON.stringify({pending:!!document.getElementById('pending'),qa:document.querySelectorAll('#main .qa').length,status:document.getElementById('ask-status').textContent,title:document.title})`);
   const o = JSON.parse(st || '{}');
   if (!o.pending && o.qa > 0) { console.log('answered in', Math.round((Date.now() - t0) / 1000), 's', st); break; }
-  if (Date.now() - t0 > Number(waitSec) * 1000) { console.log('timeout', st); break; }
+  if (Date.now() - t0 > Number(waitSec) * 1000) { console.error('timeout', st); process.exitCode = 1; break; }
 }
 await sleep(4000);
 await shot('e2e-3-done');
 console.log('final:', await ev(`JSON.stringify({title:document.title,crumb:document.getElementById('crumbs').textContent,figs:document.querySelectorAll('#main .view-fig').length,starters:document.querySelectorAll('.fq').length})`));
-ws.close(); p.kill(); fs.rmSync(prof, { recursive: true, force: true });
+if (!await ev(`document.querySelectorAll('#main .view-fig svg').length > 0`)) { console.error('No generated diagram'); process.exitCode = 1; }
+await send('Browser.close').catch(() => {}); ws.close(); p.kill();
+// Windows holds browser profile files briefly after process exit.
+for (let i = 0; i < 30; i++) { try { fs.rmSync(prof, { recursive: true, force: true }); break; } catch { await sleep(200); } }

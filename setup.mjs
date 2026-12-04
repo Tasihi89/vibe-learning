@@ -12,6 +12,11 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+if (process.platform === 'win32') {
+  await import('./setup-windows.mjs');
+  process.exit(0);
+}
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const NAME = 'Vibe Learning';
 const DATA = process.env.VIBE_LEARNING_HOME || process.env.VISUAL_LEARNING_HOME || path.join(os.homedir(), '.vibe-learning');

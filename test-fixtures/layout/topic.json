@@ -1,0 +1,10 @@
+{
+  "schema": 2,
+  "slug": "layout",
+  "title": "Layout regression",
+  "scope": "Synthetic diagrams for browser layout tests",
+  "learner": "Test",
+  "brief": "Synthetic diagrams only",
+  "sources": [],
+  "starters": ["Question one", "Question two"]
+}

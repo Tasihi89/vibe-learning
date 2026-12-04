@@ -26,6 +26,8 @@ const pageHtml = renderTopic(dir).replaceAll('"/_vendor/', '"' + pathToFileURL(p
 const chrome = process.env.CHROME || [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
   '/usr/bin/google-chrome',
   '/usr/bin/chromium',
 ].find((p) => fs.existsSync(p));
@@ -64,6 +66,9 @@ const fixture = {
     { t: 'view', kind: 'steps', title: '一张图分几页亮', alt: '三页', steps: [{ md: '第一页只有底子' }, { md: '第二页多出一个框，外面亮一圈' }, { md: '第三页再多一个框，亮的那圈没了' }], svg: '<svg viewBox="0 0 720 120"><rect x="20" y="20" width="200" height="80" rx="10" style="fill:var(--accent-soft)"/><g data-step="2"><rect x="260" y="20" width="200" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/></g><rect data-step="2-2" x="255" y="15" width="210" height="90" rx="12" style="fill:none;stroke:var(--marker);stroke-width:4"/><g data-step="3"><rect x="500" y="20" width="200" height="80" rx="10" style="fill:var(--marker)"/></g></svg>' },
     // 边讲边画：每页的话画在图里（data-say），上面不放说明；翻过去以后变淡
     { t: 'view', kind: 'steps', title: '边讲边画', alt: '三页，话在图里', steps: [{ say: '第一页的话' }, { say: '第二页的话' }, { say: '第三页的话' }], svg: '<svg viewBox="0 0 600 120"><g data-say="1"><text x="20" y="30">第一页的话</text></g><g data-step="2"><rect x="300" y="40" width="120" height="30" rx="6" style="fill:var(--accent-soft)"/></g><g data-say="2"><text x="20" y="60">第二页的话</text></g><g data-say="3"><text x="20" y="90">第三页的话</text></g></svg>' },
+    // Tall cumulative canvas: later rows must not leave a blank viewport on the first page.
+    { t: 'view', kind: 'steps', title: '画布随当前步骤收紧', alt: '三行分步出现的图', steps: [{ say: '先显示第一行' }, { say: '再显示第二行' }, { say: '最后显示第三行' }], svg: '<svg viewBox="0 0 600 1040"><defs><marker id="tall-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--accent)"/></marker></defs><g data-step="1"><rect x="20" y="20" width="180" height="80" style="fill:var(--accent-soft)"/></g><g data-say="1"><text x="250" y="60">第一行在这里。</text></g><g data-step="2" transform="translate(0 400)"><rect x="20" y="20" width="180" height="80" style="fill:var(--accent-soft)"/><line x1="210" y1="60" x2="240" y2="60" style="stroke:var(--accent)" marker-end="url(#tall-arrow)"/></g><g data-say="2"><text x="250" y="460">第二行出现。</text></g><g data-step="3"><rect x="20" y="900" width="180" height="80" style="fill:var(--accent-soft)"/></g><g data-say="3"><text x="250" y="940">第三行出现。</text></g></svg>' },
+    { t: 'view', kind: 'steps', title: '独立分步图按当前帧高度', alt: '两张高度不同的独立图', steps: [{ svg: '<svg viewBox="0 0 600 160"><rect x="20" y="30" width="160" height="80" style="fill:var(--accent-soft)"/></svg>' }, { svg: '<svg viewBox="0 0 600 900"><rect x="20" y="780" width="160" height="80" style="fill:var(--accent-soft)"/></svg>' }] },
     { t: 'img', items: [{ src: 'media/样例.jpg', caption: '一张截图的说明，长一点看看换行' }, { src: 'media/样例二.jpg', caption: '第二张' }] },
     { t: 'fold', kind: 'quiz', title: 'Q1　一道自测题，题目比较长，看看折起来的时候怎么换行', md: '答案。' },
   ],
@@ -194,13 +199,38 @@ const runner = `<script>
   // 边讲边画的图（正文里的、侧栏卡片里的）翻到第几页
   const cardSays = () => document.querySelector('#rail .card[data-t="zz-t1"] .st.says');
   const pageOf = (st) => (st ? [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on')) : -1);
+  const tallSteps = () => sample().querySelector('figure[aria-label="三行分步出现的图"] .st');
   const saysKept = (when) => {
     const a = sample().querySelector('.st.says');
     if (pageOf(a) !== 1) out.push({ where: '边讲边画', kind: when + '，正文里话在图里的一步步的图跳回了第 ' + (pageOf(a) + 1) + ' 页', detail: '' });
     if (pageOf(cardSays()) !== 1) out.push({ where: '边讲边画', kind: when + '，侧栏卡片里的一步步的图跳回了第 ' + (pageOf(cardSays()) + 1) + ' 页', detail: '' });
+    const tall = tallSteps();
+    if (pageOf(tall) !== 1 || tall.querySelector('svg').viewBox.baseVal.height > 550) out.push({ where: '分步图高度', kind: when + '，长画布的页码或收紧高度没有保留', detail: '' });
   };
   const steps = [
     () => checkStream(),
+    () => {
+      const st = sample().querySelector('figure[aria-label="三行分步出现的图"] .st');
+      if (!st) { out.push({ where: '分步图高度', kind: '缺少长画布样例', detail: '' }); return; }
+      const svg = st.querySelector('svg');
+      const heights = [];
+      const width = svg.getBoundingClientRect().width;
+      for (let k = 0; k < 3; k++) {
+        st.querySelector('[data-stgo="' + k + '"]').click();
+        const vb = svg.viewBox.baseVal;
+        heights.push(vb.height);
+        if (vb.width !== 600 || Math.abs(svg.getBoundingClientRect().width - width) > 1) out.push({ where: '分步图高度', kind: '翻页改变了图形缩放比例', detail: String(k + 1) });
+      }
+      if (heights[0] > 180 || heights[1] < 500 || heights[1] > 550 || heights[2] < 980) out.push({ where: '分步图高度', kind: '画布没有按当前可见内容收紧，或后续内容被裁掉', detail: heights.join(' / ') });
+      st.querySelector('[data-stgo="0"]').click();
+      if (svg.viewBox.baseVal.height !== heights[0]) out.push({ where: '分步图高度', kind: '返回第一页后仍保留后续空白', detail: '' });
+      st.querySelector('[data-stgo="1"]').click();
+      const separate = sample().querySelector('figure[aria-label="两张高度不同的独立图"] .st');
+      const firstHeight = separate.getBoundingClientRect().height;
+      separate.querySelector('[data-stgo="1"]').click();
+      if (separate.getBoundingClientRect().height < firstHeight * 3) out.push({ where: '分步图高度', kind: '隐藏的独立图仍在第一页占位', detail: '' });
+      separate.querySelector('[data-stgo="0"]').click();
+    },
     () => {
       // 一张图分几页亮出来：只有一张图；第一页只有底子，翻一页多一样，只在第 2 页的那圈到第 3 页藏起来；最后停在第 2 页，看重画后还在不在
       const st = layer();
@@ -695,8 +725,8 @@ let total = 0;
 for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000'], ['大屏', '2048,1100'], ['手机', '390,844']]) {
   let dom = '';
   try {
-    dom = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, '--virtual-time-budget=20000', '--dump-dom', 'file://' + file],
-      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 120000 });
+    dom = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--user-data-dir=${path.join(tmp, 'chrome-' + size.replace(',', '-'))}`, `--window-size=${size}`, '--virtual-time-budget=20000', '--dump-dom', pathToFileURL(file).href],
+      { windowsHide: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 120000 });
   } catch (e) {
     console.error(`${label}：Chrome 没跑完（${e.message.split('\n')[0]}）`);
     total++;
@@ -712,5 +742,5 @@ for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000
   console.log(`${label}（${size.replace(',', '×')}）：${uniq.length} 处问题`);
   for (const x of uniq) console.log(`- [${x.where}] ${x.kind}${x.detail ? '：' + x.detail : ''}`);
 }
-fs.rmSync(tmp, { recursive: true, force: true });
+for (let i = 0; i < 30; i++) { try { fs.rmSync(tmp, { recursive: true, force: true }); break; } catch { await new Promise(r => setTimeout(r, 200)); } }
 process.exit(total ? 1 : 0);

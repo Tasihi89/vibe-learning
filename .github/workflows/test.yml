@@ -1,0 +1,31 @@
+name: Tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm test
+      - name: Browser layout and interaction checks
+        if: runner.os == 'Linux'
+        run: node check.mjs test-fixtures/layout
+      - name: Windows PowerShell installation and update
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:VIBE_LEARNING_CODEX = (Resolve-Path test-fixtures/mock-codex.mjs).Path
+          $destination = Join-Path $env:RUNNER_TEMP 'vibe-learning-install'
+          $node = (Get-Command node.exe).Source
+          .\install-windows.ps1 -Destination $destination -NodeExe $node -NoOpen -NoShortcuts
+          .\install-windows.ps1 -Destination $destination -NodeExe $node -NoOpen -NoShortcuts

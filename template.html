@@ -496,10 +496,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .fold-quiz > summary { color: var(--ink); font-size: 15px; line-height: 1.6; }
 .fold-quiz > .md { font-size: 14.5px; }
 /* steps：一步一张图，「上一步」「下一步」翻 */
-/* 每一步叠在同一格里：整块的高度是最高那一步的高度，翻页时「下一步」不跟着跳 */
+/* 每页只保留当前图的高度，避免后面的长图在第一页留下空白。 */
 .st { display: grid; row-gap: 12px; }
 .st-frame { grid-area: 1 / 1; display: flex; flex-direction: column; gap: 10px; }
-.st-frame:not(.on) { visibility: hidden; }
+.st-frame:not(.on) { display: none; }
 .st-bar { grid-area: 2 / 1; }
 .st-cap { font-size: 15.5px; color: var(--ink); }
 .st-bar { display: flex; align-items: center; gap: 10px; }
@@ -812,6 +812,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   // 画进页面以后：每张图里的 id 加上前缀（几张图都叫 arrow 也不会串）；宽度不超过它画的宽度
   let idSeq = 0;
+  const stepViewBoxes = new WeakMap();
   function fixDrawings(root) {
     root.querySelectorAll('.dw svg').forEach((svg) => {
       if (svg.dataset.fixed) return;
@@ -1965,6 +1966,43 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (k || st.classList.contains('layer')) setStep(st, k || 0, true);
     });
   }
+  // Keep the authored width and scale, but trim the space reserved for hidden rows.
+  // Screen matrices account for nested SVG transforms and the document's CSS zoom.
+  function fitStepCanvas(st) {
+    const svg = st.querySelector('.st-pic .dw > svg');
+    if (!svg) return;
+    let box = stepViewBoxes.get(svg);
+    if (!box) {
+      box = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+      if (box.length !== 4 || !box.every(Number.isFinite) || box[2] <= 0 || box[3] <= 0) return;
+      stepViewBoxes.set(svg, box);
+    }
+    const matrix = svg.getScreenCTM();
+    if (!matrix) return;
+    const inverse = matrix.inverse();
+    let bottom = -Infinity;
+    svg.querySelectorAll('path, rect, circle, ellipse, line, polyline, polygon, text, use').forEach(el => {
+      if (el.closest('defs, clipPath, mask, marker, symbol')) return;
+      const style = getComputedStyle(el);
+      if (style.visibility === 'hidden' || style.visibility === 'collapse' || style.display === 'none') return;
+      try {
+        const bounds = el.getBBox();
+        if (!bounds.width && !bounds.height) return;
+        const elementMatrix = el.getScreenCTM();
+        if (!elementMatrix) return;
+        const transform = inverse.multiply(elementMatrix);
+        for (const x of [bounds.x, bounds.x + bounds.width]) {
+          for (const y of [bounds.y, bounds.y + bounds.height]) {
+            const point = svg.createSVGPoint(); point.x = x; point.y = y;
+            bottom = Math.max(bottom, point.matrixTransform(transform).y);
+          }
+        }
+      } catch { /* incomplete streamed SVG or a temporarily hidden diagram */ }
+    });
+    if (!Number.isFinite(bottom)) return;
+    const height = Math.min(box[3], Math.max(48, Math.ceil(bottom - box[1] + 20)));
+    svg.setAttribute('viewBox', [box[0], box[1], box[2], height].join(' '));
+  }
   function setStep(st, k, quiet) {
     const frames = st.querySelectorAll('.st-frame');
     k = Math.max(0, Math.min(frames.length - 1, k));
@@ -1984,6 +2022,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       el.classList.toggle('st-off', k + 1 < n);
       el.classList.toggle('st-said', k + 1 > n);
     });
+    fitStepCanvas(st);
     if (st.dataset.key) S.stepAt[st.dataset.key] = k;
     if (!quiet) layoutRail();
   }
