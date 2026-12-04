@@ -25,7 +25,7 @@
 
 ## Codex 怎么接的
 
-只有 `serve.mjs` 的 `startAgent()` 在调 Codex。每次提问（还有后台开题）起一个 `codex app-server`，在标准输入输出上说 JSON-RPC（一行一条）：
+默认由 `serve.mjs` 的 `startAgent()` 调 Codex。每次提问（还有后台开题）起一个 `codex app-server`，在标准输入输出上说 JSON-RPC（一行一条）：
 
 1. `initialize`（带 `clientInfo`），再发一条 `initialized` 通知。
 2. `config/read`、`skills/list`：找出学习者自己配的 MCP 服务和技能的名字，下一步在这次会话里关掉（不改他的设置）。
@@ -34,7 +34,7 @@
 5. 收通知：`item/agentMessage/delta` 是正在写的字（交给 `onDelta`，页面边收边画）；`item/started` 里 `commandExecution`、`webSearch`、`fileChange` 是在查资料（交给 `onStatus`，之前写的字作废）；`error` 带 `willRetry: true` 是在重连；`turn/completed` 结束，`turn.status` 是 `completed`、`failed` 或 `interrupted`，失败时看 `turn.error.codexErrorInfo` 换成页面认识的错（`codexError()`）。
 6. 结束就关掉进程。它要是发来请求（提问、要权限），一律回错误：页面上没人能答。
 
-`app-server` 的接口标着实验性。Codex 升级后页面答不出来，先看 `~/.vibe-learning/server.log`，再用 `codex app-server generate-ts --out <临时目录>` 生成当前版本的接口定义，对照上面几步改 `startAgent()`。不用 `codex exec --json`：它只在一段话写完后才交出来，页面没法边收边画。
+`app-server` 的接口标着实验性。Codex 升级后页面答不出来，先看 `~/.vibe-learning/server.log`，再用 `codex app-server generate-ts --out <临时目录>` 生成当前版本的接口定义，对照上面几步改 `startAgent()`。默认用 `app-server`。设置 `VIBE_LEARNING_CODEX_BACKEND=exec` 可用 `codex-exec.mjs` 的无工具后端；回答完成后再交给页面。
 
 测提问不用花额度：Codex 能接自己配的模型服务。起一个假的 Responses 接口（收 `POST /v1/responses`，回 `response.created`、`response.output_item.added`、`response.output_text.delta`、`response.output_item.done`、`response.completed` 这几种 SSE 事件），再用一个临时的 `CODEX_HOME`，里面的 `config.toml` 写 `model_provider` 指向它（`wire_api = "responses"`），另起一个测试服务（见「测试」）去问。
 
