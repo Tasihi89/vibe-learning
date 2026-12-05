@@ -646,12 +646,17 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     db: null,
     qas: [],
     pending: null,
+    finalSave: false,
     page: '', // 现在打开的是哪一页：'' 是开头那一页，否则是某条备注
     draft: null, // 刚选中、还没问出去的备注 { t, anchor }
     active: null, // 侧栏里点开的那张备注卡片
     inputs: {}, // 各张备注卡片里打了一半的字
     open: new Set(), // 课程里点开的折叠块（老师原话、自测题的答案）：重画后还开着
     stepAt: {}, // 一步步的图现在在第几步：重画后还在那一步
+  };
+  const confirmLeaveWhileWorking = (e) => {
+    e.preventDefault();
+    e.returnValue = '';
   };
 
   // ---------- 图：每种一个画法 ----------
@@ -1079,6 +1084,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (S.sample === undefined) { toast('正在连接本机服务，稍等一下。'); return false; }
     if (!S.sample) { toast('现在用不了网页里的 Codex。在 Codex 里说「打开 Vibe Learning」，从它打开的页面来问。'); return false; }
     if (S.pending) { toast('上一个问题还在回答，等它答完。'); return false; }
+    if (S.finalSave) { toast('刚才的回答正在保存，稍等一下。'); return false; }
     return true;
   }
   // t：问在哪一页（默认是现在打开的这一页）；card：在侧栏的备注卡片里问
@@ -1096,6 +1102,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (p.near) { const el = $('pending'); if (el) el.closest('.qa').scrollIntoView({ block: 'start' }); }
     renderComposer();
     const tick = setInterval(renderPendingStatus, 1000);
+    window.addEventListener('beforeunload', confirmLeaveWhileWorking);
     try {
       const r = await S.sample([{ role: 'user', content: buildPrompt(question, t, p.card, p.near) }], {
         signal: p.ctl.signal,
@@ -1124,19 +1131,27 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       }
       if (code !== 'cancelled') toast(ERR[code] || ERR.upstream_error);
     } finally {
+      window.removeEventListener('beforeunload', confirmLeaveWhileWorking);
       clearInterval(tick);
       if (S.pending === p) S.pending = null;
       renderComposer();
     }
   }
   async function settle(p, blocks, interrupted) {
+    S.finalSave = true;
     S.pending = null;
     const qa = { id: newId(), at: now(), q: p.q, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, blocks, interrupted: interrupted || undefined };
     for (const k of Object.keys(S.stepAt)) if (k.startsWith('pending:')) { S.stepAt[qa.id + ':' + k.slice(8)] = S.stepAt[k]; delete S.stepAt[k]; }
     S.qas.push(qa);
     if (S.draft && S.draft.t === p.t) S.draft = null;
-    renderStream();
-    await saveQA(qa);
+    try {
+      renderStream();
+      renderComposer();
+      await saveQA(qa);
+    } finally {
+      S.finalSave = false;
+      renderComposer();
+    }
   }
 
   // ---------- 存储（本机服务，见 serve.mjs） ----------
@@ -1715,14 +1730,16 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 
   function renderComposer() {
     const busy = !!S.pending;
+    const saving = S.finalSave;
     const off = !S.sample;
-    $('btn-send').disabled = busy || off;
-    $('btn-send').hidden = busy;
+    $('btn-send').disabled = busy || saving || off;
+    $('btn-send').hidden = busy || saving;
     $('btn-stop').hidden = !busy;
     $('ask-input').disabled = off;
     // 这里只放状态（连接中、连不上、正在回答），不放操作说明
     $('ask-status').textContent = S.sample === undefined ? '正在连接本机服务…'
       : off ? '没连上本机服务，只能看，不能问。在 Codex 里说「打开 Vibe Learning」。'
+      : saving ? '正在保存回答…'
       : busy ? '回答中 · ' + statusText()
       : '';
     $('ask-status').hidden = !$('ask-status').textContent;
@@ -2323,7 +2340,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   function pageChanged() {
     const typing = $('ask-input').value.trim();
-    if (!S.pending && !typing) location.reload();
+    if (!S.pending && !S.finalSave && !typing) location.reload();
     else toast('学习页更新了。手上的事做完后刷新页面，就能看到新版本。');
   }
 })();
