@@ -39,6 +39,7 @@ const COLS = ['qa'];
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
 const MAX_BODY = 1 << 20;
 const MAX_FILE = 512 * 1024;
+const ACTIVE_PREPARATIONS = new Set();
 const MAX_QUESTION = 4000;
 // 学习者是谁：数据目录下 profile.json 的 learner；没写就用这个
 const DEFAULT_LEARNER = '没有特别说明。当他从零学起：讲真概念、真术语，每个术语紧跟一句大白话；图上的字写成完整的话，不用暗号式的缩写。';
@@ -200,7 +201,7 @@ async function handle(req, res) {
     case 'GET rev':
       return json(res, 200, rev(dir));
     case 'GET topic':
-      return json(res, 200, { topic: readJson(path.join(dir, 'topic.json')) });
+      return json(res, 200, { topic: withPreparationStatus(readJson(path.join(dir, 'topic.json')), slug) });
     case 'GET doc': {
       const f = docFile(data, p.get('path'));
       return f ? json(res, 200, { data: readJson(f) }) : json(res, 400, { error: 'path' });
@@ -254,7 +255,16 @@ async function handle(req, res) {
 }
 
 // 首页：学过的项目、收进来的思维模型
-const homeData = () => ({ topics: listTopics(ROOT), models: listModels(ROOT), page: codeRev() });
+const homeData = () => ({
+  topics: listTopics(ROOT).map((topic) => withPreparationStatus(topic, topic.slug)),
+  models: listModels(ROOT),
+  page: codeRev(),
+});
+
+function withPreparationStatus(topic, slug) {
+  if (!topic?.preparing || ACTIVE_PREPARATIONS.has(slug)) return topic;
+  return { ...topic, preparing: false, preparationInterrupted: true };
+}
 // course：打开的是哪门课的页（没有就是首页）
 function homePage(course) {
   return fs.readFileSync(path.join(HERE, 'home.html'), 'utf8').replace('__HOME_JSON__', () => embed({ ...homeData(), ...(course ? { course } : {}) }));
@@ -286,7 +296,10 @@ async function newTopic(req, res) {
   };
   writeJson(path.join(dir, 'topic.json'), topic);
   fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
-  prepareTopic(dir, q).catch((e) => console.error(new Date().toISOString(), '开题', slug, e));
+  ACTIVE_PREPARATIONS.add(slug);
+  prepareTopic(dir, q)
+    .catch((e) => console.error(new Date().toISOString(), '开题', slug, e))
+    .finally(() => ACTIVE_PREPARATIONS.delete(slug));
   return json(res, 200, { slug });
 }
 
@@ -334,7 +347,10 @@ async function prepareTopic(dir, q) {
         .map((x) => ({ ...(s(x?.url, 500) ? { url: s(x.url, 500) } : {}), ...(s(x?.path, 500) ? { path: s(x.path, 500) } : {}), note: s(x?.note, 300) }))
         .filter((x) => x.url || x.path).slice(0, 8);
     }
-  } else console.error(new Date().toISOString(), '开题没拿到 JSON', path.basename(dir), r.error || '', String(r.message || r.text || '').slice(0, 300));
+  } else {
+    console.error(new Date().toISOString(), '开题没拿到 JSON', path.basename(dir), r.error || '', String(r.message || r.text || '').slice(0, 300));
+    return;
+  }
   delete topic.preparing;
   writeJson(path.join(dir, 'topic.json'), topic);
 }
