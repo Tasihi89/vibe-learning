@@ -335,7 +335,7 @@ async function prepareTopic(dir, q) {
   const r = await run.done;
   const topic = readJson(path.join(dir, 'topic.json'));
   if (!topic) return; // 项目被删了
-  const out = parseObject(r.text);
+  const out = r.error ? null : parseObject(r.text);
   const s = (v, n) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : '');
   if (out) {
     if (s(out.title, 40)) topic.title = s(out.title, 40);
@@ -348,7 +348,7 @@ async function prepareTopic(dir, q) {
         .filter((x) => x.url || x.path).slice(0, 8);
     }
   } else {
-    console.error(new Date().toISOString(), '开题没拿到 JSON', path.basename(dir), r.error || '', String(r.message || r.text || '').slice(0, 300));
+    console.error(new Date().toISOString(), '开题未完成', path.basename(dir), r.error || '', String(r.message || r.text || '').slice(0, 300));
     return;
   }
   delete topic.preparing;
