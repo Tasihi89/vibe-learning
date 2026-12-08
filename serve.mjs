@@ -14,9 +14,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import readline from 'node:readline';
-import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopic, codeRev, listTopics, listModels } from './render.mjs';
+import { openUrl, spawnBackground, spawnClaude, killPid, killChild } from './platform.mjs';
 
 // 数据目录和端口：环境变量 VIBE_LEARNING_HOME、VIBE_LEARNING_PORT 可以换（VISUAL_LEARNING_* 是旧名字，也认）
 const ROOT = process.env.VIBE_LEARNING_HOME || process.env.VISUAL_LEARNING_HOME || path.join(os.homedir(), '.vibe-learning');
@@ -30,7 +30,7 @@ const APP = 'vibe-learning';
 // 旧版本的服务也认，好把它换掉
 const OLD_APPS = ['visual-learning'];
 // 服务自己的代码改过，打开时就重启服务
-const CODE = String(Math.max(...['serve.mjs', 'render.mjs'].map((f) => fs.statSync(path.join(HERE, f)).mtimeMs)));
+const CODE = String(Math.max(...['serve.mjs', 'render.mjs', 'platform.mjs'].map((f) => fs.statSync(path.join(HERE, f)).mtimeMs)));
 
 const COLS = ['qa'];
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
@@ -72,8 +72,7 @@ async function open(slug) {
   }
   if (!st) {
     fs.mkdirSync(ROOT, { recursive: true });
-    const log = fs.openSync(LOG_FILE, 'a');
-    spawn(process.execPath, [SELF, 'run'], { detached: true, stdio: ['ignore', log, log] }).unref();
+    spawnBackground(SELF, ['run'], { log: LOG_FILE });
     for (let i = 0; i < 50 && !st; i++) {
       await sleep(100);
       st = await status();
@@ -84,7 +83,7 @@ async function open(slug) {
     }
   }
   const url = BASE + '/' + (slug ? slug + '/' : '');
-  execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], () => {});
+  openUrl(url);
   console.log(`Vibe Learning：${url}`);
 }
 
@@ -94,7 +93,7 @@ async function stop(quiet) {
     if (!quiet) console.log('服务没在运行。');
     return;
   }
-  try { process.kill(st.pid); } catch { /* 已经退出 */ }
+  killPid(st.pid);
   for (let i = 0; i < 30 && (await status()); i++) await sleep(100);
   if (!quiet) console.log('服务已关闭。');
 }
@@ -487,7 +486,7 @@ function sourceDirs(cwd) {
   const topic = readJson(path.join(cwd, 'topic.json'));
   const out = new Set();
   for (const s of Array.isArray(topic?.sources) ? topic.sources : []) {
-    const p = typeof s?.path === 'string' ? s.path.replace(/^~(?=\/|$)/, os.homedir()) : '';
+    const p = typeof s?.path === 'string' ? s.path.replace(/^~(?=[/\\]|$)/, os.homedir()) : '';
     if (!p || !path.isAbsolute(p)) continue;
     try { out.add(fs.statSync(p).isDirectory() ? p : path.dirname(p)); } catch { /* 不在了 */ }
   }
@@ -511,7 +510,7 @@ function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {
   const t = CLAUDE_TOOLS[tools];
   const wide = t && settings().readAnywhere === true;
   const access = !t ? [] : ['--allowedTools', wide ? READ_ANYWHERE + ',' + t[1] : t[1], ...sourceDirs(cwd).flatMap((d) => ['--add-dir', d]), '--permission-mode', 'dontAsk'];
-  const child = spawn('claude', [
+  const child = spawnClaude([
     '-p', '--safe-mode', '--tools', t ? t[0] : '', ...access,
     '--strict-mcp-config', '--no-session-persistence',
     '--model', CLAUDE_MODEL, '--effort', CLAUDE_EFFORT, '--system-prompt', SYSTEM + (t && !wide ? NARROW : ''),
@@ -549,7 +548,7 @@ function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {
     if (stderr.trim()) console.error(new Date().toISOString(), 'claude -p：', stderr.trim().slice(-800));
     finish(text ? { text, model: CLAUDE_MODEL } : { error: errorCode(stderr), message: stderr.trim().slice(-400), text });
   });
-  return { done, kill: () => { if (!over) { finish({ error: 'cancelled', text }); child.kill('SIGTERM'); } } };
+  return { done, kill: () => { if (!over) { finish({ error: 'cancelled', text }); killChild(child); } } };
 }
 
 function toolStatus(name, input) {

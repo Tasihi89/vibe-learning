@@ -18,7 +18,7 @@ Vibe Learning 的页面和回答为什么是现在这样。多数是在真实使
 
 **删项目**：鼠标移到卡片上，右下角出一个灰字「删除」；点一下变成红字「确定删除」，再点才删，点到别处或过 5 秒恢复。删掉的项目挪进数据目录的 `_deleted/`，不是真删；正在给它开题、回答的 AI 一起停掉。
 
-**怎么打开**：就在浏览器里用网页，不做成有自己窗口的应用（网页更轻）。Mac 上有一个「Vibe Learning」图标（`mac/make-app.mjs` 做的），点它等于运行 `node serve.mjs`，不用开终端。应用的名字以后不改：改名会让用户桌面上、程序坞里的快捷方式失效。
+**怎么打开**：就在浏览器里用网页，不做成有自己窗口的应用（网页更轻）。每个平台有一个「Vibe Learning」启动入口，点它等于运行 `node serve.mjs`，不用开终端：Mac 是 `mac/make-app.mjs` 做的 `.app`，Linux 是 `setup.mjs` 写的 `.desktop`，Windows 是 `setup.mjs` 写的 `.cmd` 加桌面/开始菜单快捷方式。名字以后不改：改名会让用户桌面上的快捷方式失效。
 
 ## 学习页
 
@@ -91,3 +91,16 @@ Vibe Learning 的页面和回答为什么是现在这样。多数是在真实使
 ## 课程（公开版不带工具）
 
 页面还认「课程项目」：一集视频课一个项目，开头那一页放这一集的笔记，笔记里的时间能点，视频浮在右下角。做课程项目的工具不在公开版里，`schema.md` 里的 `course`、`lesson` 字段是给它用的。
+
+## 跨平台（Mac / Windows / Linux）
+
+页面、回答格式、数据结构一行没动；跨平台只改「程序怎么起、怎么打开、怎么关」这几件事。
+
+- **平台差异收在 `platform.mjs`**：找 Claude Code 的入口、开浏览器、后台起服务、关进程树、找无头 Chrome、找桌面目录。散在各处改一处漏两处，是这类移植最常见的坏法。
+- **Windows 上 Claude Code 不是 `claude.exe` 一个名字**：npm 装的是 `claude.cmd` 启动器，Node 从 18.20 / 20.12 起又不许不带 shell 直接 spawn `.cmd`（CVE-2024-27980）。所以先把启动器读一遍，找出它指向的 `claude.exe` 或 `cli.js`，再用 `process.execPath` 直接起。只有实在读不出来才退回 `cmd.exe`，这时参数里的换行会被压成空格（系统提示里本来就有空行，压掉不影响意思）。
+- **关服务要收整棵树**：Windows 上用 `taskkill /pid <pid> /T /F`。只杀父进程会留下 `claude` 子进程占着端口。
+- **后台服务的窗口**：`spawn(..., { detached: true, windowsHide: true })`，否则双击快捷方式会弹一个黑框，父进程退出还会把服务一起带走。
+- **开浏览器**：Windows 先用 `rundll32 url.dll,FileProtocolHandler <url>`（不经过 shell，网址里的 `&` 不会被吞），不行再退回 `cmd /c start "" <url>`；Linux 依次试 `xdg-open`、`gio open`、`sensible-browser`、`x-www-browser`；Mac 还是 `open`。
+- **Linux 的启动入口**：`~/.local/share/applications/vibe-learning.desktop`，桌面上再放一份可执行的 `.desktop`。GNOME 需要「允许启动」才能双击，所以顺手 `gio set metadata::trusted true`，没有 gio 就算了。
+- **图标**：`mac/icon.svg` 是唯一原图；Linux 用渲染出来的 512 PNG，Windows 用 256 PNG 包成的 ICO。改图要一起重新生成 `linux/icon.png`、`win/icon.ico`。
+- **安装**：Mac / Linux 共用 `install.sh`（rsync 没有就用 tar，Node 按 `darwin` / `linux` 和 `arm64` / `x64` 下载）；Windows 用 `install.ps1`（PowerShell 5.1 起，Node 下载 `win-x64` / `win-arm64` 压缩包）。两者的测试环境变量一一对应，都不碰真实桌面和 skill 目录。

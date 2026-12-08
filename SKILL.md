@@ -7,15 +7,20 @@ description: 打开 Vibe Learning：一个在本机网页里学东西的小程�
 
 这个 skill 所在的文件夹（上面写的 Base directory，一般是 `~/.claude/skills/vibe-learning`）就是整个程序。学是在浏览器的网页里学，Claude Code 只负责打开、更新、修问题。跟用户说话用中文、用大白话，不讲技术细节，除非他问。
 
-下面的命令里，`$VL` 指这个文件夹。
+下面的命令里，`$VL` 指这个文件夹。Windows 上 Claude Code 用的是 Git Bash，下面的命令照样能跑。
 
 ## 打开
 
 ```
-open -a "Vibe Learning"
+node "$VL/serve.mjs"
 ```
 
-它会在后台开好本机服务（`http://127.0.0.1:4178`），再在浏览器里打开首页。找不到这个应用，运行 `node "$VL/setup.mjs"` 重新做图标、打开首页（没有 `node` 命令，就用 `~/.vibe-learning/_node/bin/node`）。
+三个系统都一样：它会在后台开好本机服务（`http://127.0.0.1:4178`），再用系统默认浏览器打开首页。找不到 `node` 命令，就用 Vibe Learning 自己下载的那份：
+
+- Mac / Linux：`"$HOME/.vibe-learning/_node/bin/node" "$VL/serve.mjs"`
+- Windows（Git Bash）：`"$USERPROFILE/.vibe-learning/_node/node.exe" "$VL/serve.mjs"`
+
+Mac 上也可以点「应用程序」里的「Vibe Learning」；Windows / Linux 点桌面上的快捷方式。图标坏了，运行 `node "$VL/setup.mjs"` 重新做一遍。
 
 打开以后，用一两句话告诉他首页在浏览器里开好了。他是第一次用、或者问怎么用，照下面「怎么用」讲给他。
 
@@ -27,22 +32,36 @@ open -a "Vibe Learning"
 curl -s --noproxy '*' -X POST -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:4178' -d '{"q":"<他的原话>"}' http://127.0.0.1:4178/api/new
 ```
 
-拿到 `slug` 后运行 `open "http://127.0.0.1:4178/<slug>/?ask=<他的原话，URL 编码>"`，页面会自己开始回答这句话。告诉他回答在浏览器里。
+拿到 `slug` 后，用系统的方式打开 `http://127.0.0.1:4178/<slug>/?ask=<他的原话，URL 编码>`：
+
+- Mac：`open "<网址>"`
+- Linux：`xdg-open "<网址>"`
+- Windows（Git Bash）：`cmd.exe /c start "" "<网址>"`
+
+页面会自己开始回答这句话。告诉他回答在浏览器里。
 
 ## 怎么用（讲给他听）
 
 - 在首页写一句想学的东西，按回车。AI 一边讲一边画图；有先后的事，图会分几页，点「下一步」往下翻。
 - 哪一段没看懂，用鼠标选中它，点「问 Claude」，问答会挂在旁边；还能在旁边接着追问，或者点开成一整页。
 - 想看看自己懂没懂：鼠标移到回答上，点右上角的复述图标，用自己的话讲一遍，AI 会把他讲的画出来、帮他改对。改好的图能收进首页的「思维模型」。
-- 用的是他自己 Claude Code 的额度，每个回答用 Opus，比平时聊天花得多。学习记录只存在这台电脑的 `~/.vibe-learning/` 里。
+- 用的是他自己 Claude Code 的额度，每个回答用 Opus，比平时聊天花得多。学习记录只存在这台电脑上的 `~/.vibe-learning/`（Windows 是 `%USERPROFILE%\.vibe-learning\`）里。
 
 ## 更新
+
+Mac / Linux：
 
 ```
 bash "$VL/install.sh"
 ```
 
-会下载最新版、重新做图标、重启服务，学习记录不动。跑完把最后那段「装好了」的话照着告诉他。
+Windows（Git Bash）：
+
+```
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$VL/install.ps1"
+```
+
+会下载最新版、重新做图标和快捷方式、重启服务，学习记录不动。跑完把最后那段「装好了」的话照着告诉他。
 
 ## 让它能读电脑上的文件
 
@@ -51,14 +70,20 @@ bash "$VL/install.sh"
 ## 出问题
 
 - **点图标没反应、首页打不开**：运行 `node "$VL/serve.mjs"` 看它说什么；日志在 `~/.vibe-learning/server.log`。端口被占了，告诉他是哪个程序占的。
-- **页面上说「找不到 claude 命令」**：Claude Code 换了位置或者重装过，运行 `node "$VL/setup.mjs"` 重新做图标。
+- **页面上说「找不到 claude 命令」**：Claude Code 换了位置或者重装过，运行 `node "$VL/setup.mjs"` 重新做启动入口。
 - **页面上说「没有登录」**：让他在终端运行 `claude`，照提示登录。
-- **页面上说「连不上 Claude」**：先看终端里的 Claude Code 能不能用。他上网要开代理的话，让他打开代理；代理写在 `~/.zshrc` 里的，图标每次打开会自己读到，改过代理要重新点一下图标（服务已经开着的，先运行 `node "$VL/serve.mjs" stop`）。
+- **页面上说「连不上 Claude」**：先看终端里的 Claude Code 能不能用。他上网要开代理的话，让他打开代理；代理写在 shell 启动文件（`~/.zshrc`、`~/.bashrc`）里的，Mac 上重新点一下图标就会读到，Windows 上让代理软件开着就行。服务已经开着的，先运行 `node "$VL/serve.mjs" stop`。
 - **用量到上限**：等额度恢复再问。
 
 ## 卸载
 
-先 `node "$VL/serve.mjs" stop`，再删掉「应用程序」里的 `Vibe Learning.app`、桌面上的「Vibe Learning」快捷方式和 `$VL` 这个文件夹。学习记录在 `~/.vibe-learning/`，要不要删问他。
+先 `node "$VL/serve.mjs" stop`，再删掉启动入口、桌面快捷方式和 `$VL` 这个文件夹：
+
+- Mac：`/Applications/Vibe Learning.app`（或 `~/Applications/Vibe Learning.app`）、桌面上的「Vibe Learning」
+- Linux：`~/.local/share/applications/vibe-learning.desktop`、桌面上的「Vibe Learning.desktop」
+- Windows：`%LOCALAPPDATA%\Programs\Vibe Learning\`、桌面和开始菜单里的「Vibe Learning」
+
+学习记录在 `~/.vibe-learning/`，要不要删问他。
 
 ## 改它
 
