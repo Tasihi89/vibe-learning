@@ -72,18 +72,8 @@ main() {
     command -v git >/dev/null 2>&1 || return 1
     [ "$OS" != darwin ] || /usr/bin/xcode-select -p >/dev/null 2>&1
   }
-  if [ -n "${VIBE_LEARNING_SOURCE:-}" ]; then
-    mkdir -p "$DIR"
-    copy_tree "$VIBE_LEARNING_SOURCE" "$DIR"
-    echo "  从 $VIBE_LEARNING_SOURCE 复制好了"
-  elif [ -d "$DIR/.git" ] && can_git; then
-    git -C "$DIR" pull --ff-only --quiet || fail "$DIR 里的文件改过，没法自动更新。用 git 自己合并一下，或者删掉这个文件夹再装。"
-    echo "  更新好了"
-  elif [ ! -e "$DIR" ] && can_git; then
-    git clone --quiet --depth 1 -b "$BRANCH" "https://github.com/$REPO.git" "$DIR" || fail "下载失败，看看网络（上 GitHub 要开代理的话，先打开代理）。"
-    echo "  下载好了"
-  else
-    # 没有 git：下载压缩包
+  download_zip() {
+    # 没有 git，或者 git 连不上 github.com：下载压缩包
     command -v curl >/dev/null 2>&1 || fail "找不到 curl，也没法下载。先装上 curl 再运行一次。"
     TMP="$(mktemp -d)"
     trap 'rm -rf "$TMP"' EXIT
@@ -93,6 +83,23 @@ main() {
     [ -f "$SRC/serve.mjs" ] || fail "下载下来的东西不对。"
     copy_tree "$SRC" "$DIR"
     echo "  下载好了"
+  }
+  if [ -n "${VIBE_LEARNING_SOURCE:-}" ]; then
+    mkdir -p "$DIR"
+    copy_tree "$VIBE_LEARNING_SOURCE" "$DIR"
+    echo "  从 $VIBE_LEARNING_SOURCE 复制好了"
+  elif [ -d "$DIR/.git" ] && can_git; then
+    git -C "$DIR" pull --ff-only --quiet || fail "$DIR 里的文件改过，没法自动更新。用 git 自己合并一下，或者删掉这个文件夹再装。"
+    echo "  更新好了"
+  elif [ ! -e "$DIR" ] && can_git; then
+    if git clone --quiet --depth 1 -b "$BRANCH" "https://github.com/$REPO.git" "$DIR"; then
+      echo "  下载好了"
+    else
+      echo "  git 连不上，改用压缩包"
+      download_zip
+    fi
+  else
+    download_zip
   fi
 
   # ---------- 3. Node ----------
