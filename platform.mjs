@@ -91,8 +91,10 @@ function shimTarget(shim) {
   try { txt = fs.readFileSync(shim, 'utf8').slice(0, 16000); } catch { return null; }
   const dir = path.dirname(shim);
   const resolve = (raw) => {
+    // %~dp0 / %dp0% 本身带尾部反斜杠（cmd-shim 里是 SET dp0=%~dp0）；替换时要把分隔符补回来
+    const withSep = dir.endsWith(path.sep) ? dir : dir + path.sep;
     let p = raw
-      .replace(/%~?dp0%?/gi, dir)
+      .replace(/%~?dp0%?/gi, withSep)
       .replace(/\$\{basedir\}/gi, dir)
       .replace(/\$basedir\b/gi, dir)
       .replace(/\$PSScriptRoot\b/gi, dir)

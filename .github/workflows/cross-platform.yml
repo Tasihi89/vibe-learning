@@ -1,0 +1,180 @@
+name: cross-platform
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Mac / Linux：装到临时目录，再用假 claude 走一遍开题和提问
+      - name: Install and smoke test (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TMP="$RUNNER_TEMP/vl"
+          rm -rf "$TMP"
+          mkdir -p "$TMP/bin" "$TMP/desktop"
+          cat > "$TMP/bin/fake-claude.js" <<'JS'
+          let input = '';
+          process.stdin.on('data', (d) => input += d).on('end', () => {
+            if (process.argv.includes('auth') && process.argv.includes('status')) {
+              process.stdout.write(JSON.stringify({ loggedIn: true }) + '\n');
+              return;
+            }
+            // 回答用 learn 工具（带 Write,Edit），开题用 research 工具（不带）
+            const isTopic = !process.argv.some((a) => a.includes('Write,Edit'));
+            const out = isTopic
+              ? JSON.stringify({ title: 'Test Topic', scope: 'test scope', brief: 'test brief', starters: ['next'], sources: [] })
+              : 'test answer';
+            const emit = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+            emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: out } } });
+            emit({ type: 'result', subtype: 'success', is_error: false, result: out });
+          });
+          JS
+          cat > "$TMP/bin/claude" <<EOF
+          #!/bin/bash
+          exec node "$TMP/bin/fake-claude.js" "\$@"
+          EOF
+          chmod +x "$TMP/bin/claude"
+          export PATH="$TMP/bin:$PATH"
+          export VIBE_LEARNING_HOME="$TMP/data"
+          export VIBE_LEARNING_PORT=4218
+
+          VIBE_LEARNING_SOURCE="$GITHUB_WORKSPACE" \
+          VIBE_LEARNING_DIR="$TMP/skill" \
+          VIBE_LEARNING_APP_DIR="$TMP/apps" \
+          VIBE_LEARNING_DESKTOP="$TMP/desktop" \
+          VIBE_LEARNING_NO_OPEN=1 \
+          bash "$GITHUB_WORKSPACE/install.sh"
+
+          test -f "$TMP/skill/serve.mjs"
+          test -f "$TMP/skill/platform.mjs"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            test -d "$TMP/apps/Vibe Learning.app"
+          else
+            test -x "$TMP/apps/vibe-learning.desktop"
+            test -x "$TMP/desktop/Vibe Learning.desktop"
+          fi
+
+          node "$TMP/skill/serve.mjs" run >"$TMP/server.log" 2>&1 &
+          SERVER_PID=$!
+          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
+
+          UP=0
+          for i in $(seq 1 100); do
+            if curl -sf --noproxy '*' http://127.0.0.1:4218/__vl >/dev/null 2>&1; then UP=1; break; fi
+            sleep 0.2
+          done
+          [ "$UP" = 1 ] || { cat "$TMP/server.log"; exit 1; }
+
+          NEW=$(curl -sf --noproxy '*' -X POST -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:4218' -d '{"q":"learn test topic"}' http://127.0.0.1:4218/api/new)
+          SLUG=$(printf '%s' "$NEW" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).slug))')
+
+          READY=0
+          for i in $(seq 1 100); do
+            if node -e 'const t=require(process.argv[1]); if(!t.preparing) console.log("ready")' "$TMP/data/$SLUG/topic.json" 2>/dev/null | grep -qx ready; then READY=1; break; fi
+            sleep 0.2
+          done
+          [ "$READY" = 1 ] || { cat "$TMP/server.log"; exit 1; }
+          node -e 'const t=require(process.argv[1]); if(t.title!=="Test Topic") process.exit(1)' "$TMP/data/$SLUG/topic.json"
+
+          ASK=$(curl -sf --noproxy '*' -X POST -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:4218' -d '{"turns":[{"role":"user","content":"explain"}]}' "http://127.0.0.1:4218/$SLUG/api/ask")
+          printf '%s' "$ASK" | grep -q '"done":true'
+
+          node "$TMP/skill/serve.mjs" stop
+
+      # Windows：同一套流程，用 PowerShell 跑 install.ps1
+      - name: Install and smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $TMP = Join-Path $env:RUNNER_TEMP 'vl'
+          Remove-Item -Recurse -Force $TMP -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path "$TMP\bin", "$TMP\desktop" | Out-Null
+
+          $fake = @'
+          let input = '';
+          process.stdin.on('data', (d) => input += d).on('end', () => {
+            if (process.argv.includes('auth') && process.argv.includes('status')) {
+              process.stdout.write(JSON.stringify({ loggedIn: true }) + '\n');
+              return;
+            }
+            const isTopic = !process.argv.some((a) => a.includes('Write,Edit'));
+            const out = isTopic
+              ? JSON.stringify({ title: 'Test Topic', scope: 'test scope', brief: 'test brief', starters: ['next'], sources: [] })
+              : 'test answer';
+            const emit = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+            emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: out } } });
+            emit({ type: 'result', subtype: 'success', is_error: false, result: out });
+          });
+          '@
+          Set-Content -LiteralPath "$TMP\bin\fake-claude.js" -Value $fake -Encoding utf8
+          # platform.mjs 会读这个启动器，把 %~dp0fake-claude.js 翻译成 node + js
+          Set-Content -LiteralPath "$TMP\bin\claude.cmd" -Value @(
+            '@echo off',
+            'node "%~dp0fake-claude.js" %*'
+          ) -Encoding ascii
+
+          $env:PATH = "$TMP\bin;$env:PATH"
+          $env:VIBE_LEARNING_HOME = "$TMP\data"
+          $env:VIBE_LEARNING_APP_DIR = "$TMP\apps"
+          $env:VIBE_LEARNING_DESKTOP = "$TMP\desktop"
+          $env:VIBE_LEARNING_PORT = '4218'
+
+          & "$env:GITHUB_WORKSPACE\install.ps1" -Source $env:GITHUB_WORKSPACE -Dir "$TMP\skill" -NoOpen
+          if ($LASTEXITCODE -ne 0) { throw 'install.ps1 failed' }
+
+          if (-not (Test-Path "$TMP\skill\serve.mjs")) { throw 'serve.mjs missing' }
+          if (-not (Test-Path "$TMP\skill\platform.mjs")) { throw 'platform.mjs missing' }
+          if (-not (Test-Path "$TMP\apps\Vibe Learning.cmd")) { throw 'launcher missing' }
+          if (-not (Test-Path "$TMP\desktop\Vibe Learning.lnk")) { throw 'desktop shortcut missing' }
+
+          $node = (Get-Command node).Source
+          $server = Start-Process -FilePath $node -ArgumentList @("$TMP\skill\serve.mjs", 'run') -PassThru -WindowStyle Hidden `
+            -RedirectStandardOutput "$TMP\server.out" -RedirectStandardError "$TMP\server.err"
+
+          $up = $false
+          for ($i = 0; $i -lt 100; $i++) {
+            try {
+              $r = Invoke-RestMethod "http://127.0.0.1:4218/__vl" -TimeoutSec 1 -NoProxy
+              if ($r.app -eq 'vibe-learning') { $up = $true; break }
+            } catch { }
+            Start-Sleep -Milliseconds 200
+          }
+          if (-not $up) { Get-Content "$TMP\server.out", "$TMP\server.err" -ErrorAction SilentlyContinue; throw 'server did not start' }
+
+          $headers = @{ Origin = 'http://127.0.0.1:4218' }
+          $new = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:4218/api/new' -Headers $headers -ContentType 'application/json' -Body (@{ q = 'learn test topic' } | ConvertTo-Json) -NoProxy
+          $slug = $new.slug
+
+          $ready = $false
+          for ($i = 0; $i -lt 100; $i++) {
+            try {
+              $t = Get-Content "$TMP\data\$slug\topic.json" -Raw | ConvertFrom-Json
+              if (-not $t.preparing) { $ready = $true; break }
+            } catch { }
+            Start-Sleep -Milliseconds 200
+          }
+          if (-not $ready) { Get-Content "$TMP\server.out", "$TMP\server.err" -ErrorAction SilentlyContinue; throw 'topic prepare timeout' }
+          if ($t.title -ne 'Test Topic') { throw "unexpected title: $($t.title)" }
+
+          $ask = Invoke-WebRequest -Method Post -Uri "http://127.0.0.1:4218/$slug/api/ask" -Headers $headers -ContentType 'application/json' -Body (@{ turns = @(@{ role = 'user'; content = 'explain' }) } | ConvertTo-Json -Depth 5) -NoProxy
+          if ($ask.Content -notmatch '"done":true') { throw "ask failed: $($ask.Content)" }
+
+          & $node "$TMP\skill\serve.mjs" stop
