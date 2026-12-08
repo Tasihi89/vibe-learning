@@ -20,6 +20,7 @@ const DATA = process.env.VIBE_LEARNING_HOME || process.env.VISUAL_LEARNING_HOME 
 const PORT = Number(process.env.VIBE_LEARNING_PORT || process.env.VISUAL_LEARNING_PORT) || 4178;
 const SERVE = path.join(HERE, 'serve.mjs');
 const notes = [];
+fs.mkdirSync(DATA, { recursive: true });
 
 // 1. Claude Code
 const claude = resolveClaude();
