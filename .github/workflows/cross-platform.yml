@@ -175,6 +175,8 @@ jobs:
           if ($t.title -ne 'Test Topic') { throw "unexpected title: $($t.title)" }
 
           $ask = Invoke-WebRequest -Method Post -Uri "http://127.0.0.1:4218/$slug/api/ask" -Headers $headers -ContentType 'application/json' -Body (@{ turns = @(@{ role = 'user'; content = 'explain' }) } | ConvertTo-Json -Depth 5) -NoProxy
-          if ($ask.Content -notmatch '"done":true') { throw "ask failed: $($ask.Content)" }
+          # NDJSON 的 Content 在 Windows PowerShell 里可能是 byte[]，先转成字符串再断言
+          $text = if ($ask.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($ask.Content) } else { [string]$ask.Content }
+          if ($text -notmatch '"done":true') { throw "ask failed: $text" }
 
           & $node "$TMP\skill\serve.mjs" stop
