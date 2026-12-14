@@ -669,6 +669,42 @@ const runner = `<script>
       if (!document.querySelector('#main .qa[data-qa="zz-check"]')) out.push({ where: '删除备注', kind: '删了备注，原来的回答也不见了', detail: '' });
       checkStream('删除备注以后');
     },
+    () => {
+      // 模型与思考强度选择器：顶栏可见当前模型，点开浮层不出视口、不导致整页滚动；切 Agent / 思考强度立即更新，选固定预算模型隐藏思考强度
+      const btn = document.getElementById('btn-model');
+      const pop = document.getElementById('mpop');
+      if (!btn || btn.hidden || !btn.textContent.trim()) { out.push({ where: '模型选择器', kind: '顶栏没有显示当前模型', detail: '' }); return; }
+      btn.click();
+      if (pop.hidden) { out.push({ where: '模型选择器', kind: '点模型按钮没弹出菜单', detail: '' }); return; }
+      const pr = pop.getBoundingClientRect();
+      if (pr.left < 0 || pr.right > innerWidth + 1 || pr.bottom > innerHeight + 1) out.push({ where: '模型选择器', kind: '模型菜单超出了窗口范围', detail: Math.round(pr.left) + ',' + Math.round(pr.right) + ',' + Math.round(pr.bottom) });
+      pageScroll('打开模型菜单');
+      const agyBtn = pop.querySelector('[data-agent="agy"]');
+      if (agyBtn) agyBtn.click();
+      if (!btn.textContent.includes('Gemini 4 Neon')) out.push({ where: '模型选择器', kind: '切到 Antigravity 后顶栏没更新模型名', detail: btn.textContent });
+      const xh = pop.querySelector('[data-effort="xhigh"]');
+      if (xh) xh.click();
+      if (!btn.textContent.includes('XHigh')) out.push({ where: '模型选择器', kind: '切换思考强度后顶栏没更新', detail: btn.textContent });
+      const sel = document.getElementById('mpop-model');
+      if (sel) {
+        sel.value = 'gemini-pro-orchestrator-neon';
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        if (pop.querySelector('[data-effort]')) out.push({ where: '模型选择器', kind: '固定预算模型仍显示了思考强度按钮', detail: '' });
+      }
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      if (!pop.hidden) out.push({ where: '模型选择器', kind: '按 Escape 没关掉模型菜单', detail: '' });
+      // 中英文切换：点切换按钮立即变英文并更新顶栏与输入框文案，不溢出、不导致整页滚动，再切回中文
+      const langBtn = document.getElementById('btn-lang');
+      if (!langBtn) { out.push({ where: '中英文切换', kind: '顶栏没有语言切换按钮', detail: '' }); return; }
+      langBtn.click();
+      if (document.documentElement.lang !== 'en') out.push({ where: '中英文切换', kind: '切英文后 html lang 没变成 en', detail: document.documentElement.lang });
+      if (document.getElementById('btn-map').textContent !== 'Map') out.push({ where: '中英文切换', kind: '切英文后顶栏按钮没变成英文', detail: document.getElementById('btn-map').textContent });
+      if (document.getElementById('ask-input').placeholder !== 'Ask anything that comes to mind') out.push({ where: '中英文切换', kind: '切英文后输入框占位符没变成英文', detail: document.getElementById('ask-input').placeholder });
+      if (langBtn.textContent !== '中文') out.push({ where: '中英文切换', kind: '切英文后语言按钮没显示「中文」', detail: langBtn.textContent });
+      pageScroll('切到英文以后');
+      langBtn.click();
+      if (document.documentElement.lang !== 'zh-CN' || document.getElementById('btn-map').textContent !== '地图') out.push({ where: '中英文切换', kind: '切回中文失败', detail: document.documentElement.lang });
+    },
   ];
   let i = 0;
   function next() {

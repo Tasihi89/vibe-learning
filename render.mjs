@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { normalizeLang, clientI18n } from './i18n.mjs';
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const SLUG = /^[a-z0-9][a-z0-9-]*$/;
@@ -14,22 +15,69 @@ const arr = (v) => (Array.isArray(v) ? v : []);
 export const embed = (v) => JSON.stringify(v).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 export const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
-// 学习页：模板 + 这个项目的 topic.json + 回答格式
-export function renderTopic(dir) {
-  const topic = readJson(path.join(dir, 'topic.json'));
-  if (!topic) return null;
-  const spec = fs.readFileSync(path.join(HERE, 'answer-spec.md'), 'utf8');
-  const template = fs.readFileSync(path.join(HERE, 'template.html'), 'utf8');
-  return '<!DOCTYPE html>\n<html lang="zh-CN">\n' + template
-    .replace('__TITLE__', () => escapeHtml(topic.title || 'Vibe Learning'))
-    .replace('__TOPIC_JSON__', () => embed(topic))
-    .replace('__SPEC_JSON__', () => embed(spec)) + '\n</html>\n';
+// 学习页默认配置兜底（用于 check.mjs 直接 file:// 打开时）
+const FALLBACK_CONFIG = {
+  lang: 'zh',
+  backend: 'claude',
+  backendLabel: 'Claude Code',
+  model: 'opus',
+  modelLabel: 'Claude Opus',
+  effort: 'high',
+  effortLabel: 'High',
+  resolvedModel: 'opus',
+  configRev: 0,
+  backends: [
+    {
+      id: 'claude',
+      label: 'Claude Code',
+      available: true,
+      defaultModel: 'opus',
+      defaultEffort: 'high',
+      models: [
+        { id: 'opus', label: 'Claude Opus', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+        { id: 'sonnet', label: 'Claude Sonnet', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+        { id: 'haiku', label: 'Claude Haiku', efforts: ['low', 'medium', 'high'] },
+      ],
+    },
+    {
+      id: 'agy',
+      label: 'Antigravity',
+      available: true,
+      defaultModel: 'gemini-4-neon',
+      defaultEffort: 'high',
+      models: [
+        { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'] },
+        { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)', efforts: [] },
+      ],
+    },
+  ],
+};
+
+export function readAnswerSpec(lang) {
+  const file = normalizeLang(lang) === 'en' ? 'answer-spec.en.md' : 'answer-spec.md';
+  return fs.readFileSync(path.join(HERE, file), 'utf8');
 }
 
-// 页面代码最后改动的时间：模板或回答格式改了，开着的页面就刷新
+// 学习页：模板 + 这个项目的 topic.json + 回答格式 + 当前配置 + 双语词典
+export function renderTopic(dir, opts = {}) {
+  const topic = readJson(path.join(dir, 'topic.json'));
+  if (!topic) return null;
+  const config = opts.config || FALLBACK_CONFIG;
+  const lang = normalizeLang(opts.lang ?? config.lang);
+  const spec = readAnswerSpec(lang);
+  const template = fs.readFileSync(path.join(HERE, 'template.html'), 'utf8');
+  return `<!DOCTYPE html>\n<html lang="${lang === 'en' ? 'en' : 'zh-CN'}">\n` + template
+    .replace('__TITLE__', () => escapeHtml(topic.title || 'Vibe Learning'))
+    .replace('__TOPIC_JSON__', () => embed(topic))
+    .replace('__SPEC_JSON__', () => embed(spec))
+    .replace('__CONFIG_JSON__', () => embed(config))
+    .replace('__I18N_JSON__', () => embed(clientI18n())) + '\n</html>\n';
+}
+
+// 页面代码最后改动的时间：模板、双语词典或回答格式改了，开着的页面就刷新
 export function codeRev() {
   const m = (f) => { try { return fs.statSync(path.join(HERE, f)).mtimeMs; } catch { return 0; } };
-  return Math.max(m('template.html'), m('answer-spec.md'), m('home.html'));
+  return Math.max(m('template.html'), m('answer-spec.md'), m('answer-spec.en.md'), m('home.html'), m('i18n.mjs'));
 }
 
 // 首页用：每个学习项目的标题、问了几个问题、最后问的是什么、什么时候
