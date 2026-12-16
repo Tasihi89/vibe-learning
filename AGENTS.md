@@ -25,7 +25,9 @@
 
 ## 换成别的 AI（Codex 等）
 
-只有 `serve.mjs` 的 `startAgent()` 在调 `claude -p`：输入是一段文字（提示词），输出要边写边交出文字（`onDelta`），查资料时报个状态（`onStatus`），最后给出全文。换成别的命令行 AI，改这一个函数，再照 `CLAUDE_TOOLS` 的意思给它同样的权限（能上网、只读项目文件夹、只写 `files/`、不能运行命令）。画图的质量要实际问几个问题看看，回答格式在 `answer-spec.md`。
+默认引擎现在不是 Claude 了：`serve.mjs` 的 `startAgent()` 按数据目录 `settings.json` 的 `engine` 分派，`atomcode`（默认）、`agy`、`doubao` 或 `claude`。为什么、参数差在哪，见 `docs/decisions/02-adr-atomcode-engine.md`。
+
+只有 `startAgent()` 和它下面的 `startAtomcode()` / `startAgy()` / `startDoubao()` / `startClaude()` 在调 AI：输入是一段文字（提示词），输出要边写边交出文字（`onDelta`），查资料时报个状态（`onStatus`），最后给出全文。再加一个引擎，就再写一个 `startXxx()` 分支：拼它自己的参数，把它的流翻成 `onDelta` / `onStatus` / `done` 三件事。给它同样的权限（能上网、只读项目文件夹、只写 `files/`、不能运行命令）。画图的质量要实际问几个问题看看，回答格式在 `answer-spec.md`。
 
 ## 文件
 
@@ -38,6 +40,7 @@
 | `render.mjs` | 现场把 `topic.json` 和回答格式填进 `template.html`；首页的项目列表；检查一个项目的数据格式 |
 | `template.html` | 学习页，所有项目共用，不为某个项目改它。AI 画的 SVG 在这里清理（去掉脚本和外部资源、给 id 加前缀）后放进页面 |
 | `home.html` | 首页：开新项目、学过的项目、收进来的思维模型 |
+| `settings.html` | 设置页（`/settings/`）：检测本机的豆包、AtomCode、agy、Claude Code 命令行和模型，点选后写回数据目录的 `settings.json` |
 | `answer-spec.md` | 回答格式：页面上的 AI 每次都照它答 |
 | `topic-spec.md` | 开题：新项目建好后，后台的 AI 照它起标题、写底稿、想接着问的问题 |
 | `schema.md` | 数据目录、`topic.json`、`data/qa/` 的格式 |
@@ -73,3 +76,12 @@
 - 要测真实的提问、开题，另起一个服务，用临时的数据目录和端口（`VIBE_LEARNING_HOME=<临时目录> VIBE_LEARNING_PORT=4188 node serve.mjs run`），测完删掉，别动学习者真实的数据。关这个测试服务用 `VIBE_LEARNING_PORT=4188 node serve.mjs stop`，不要用 `pkill -f "serve.mjs run"`：学习者自己的服务也是这条命令，会被一起关掉。
 - 测安装：`VIBE_LEARNING_SOURCE=<本地文件夹> VIBE_LEARNING_DIR=<临时目录>/skill VIBE_LEARNING_HOME=<临时目录>/data VIBE_LEARNING_APP_DIR=<临时目录>/apps VIBE_LEARNING_DESKTOP=<临时目录>/desktop VIBE_LEARNING_NO_OPEN=1 bash install.sh`，不碰真的「应用程序」、桌面和 skill。
 - 在 Claude Code 的 Bash 里测服务时，`curl` 加 `--noproxy '*'`，不然本机请求可能被转给代理。
+
+## Windows 上跑
+
+上游只支持 Mac，这个分支加了 Windows 支持。用法、改动点、实测记录见 `docs/dev/windows-port.md`，决策理由见 `docs/decisions/01-adr-windows-port.md`。要点：
+
+- 打开：双击桌面「Vibe Learning」（生成物在 `~/.vibe-learning/open.vbs`），命令行等价 `node serve.mjs`；关闭 `node serve.mjs stop`。
+- 平台差异只允许出现在三处：`serve.mjs` 的 `launchBrowser()`、`killTree()`、`claudeCli()`，`setup.mjs` 的 `setupWindows()`。新增改动不要往业务逻辑里塞 `process.platform` 判断。
+- 无头截图用 Edge：`"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --headless=new --screenshot=<文件> --window-size=1440,900 <地址>`。
+- 测服务用独立数据目录和端口，别动学习者真实数据：`$env:VIBE_LEARNING_HOME='<临时目录>'; $env:VIBE_LEARNING_PORT=4188; node serve.mjs run`。

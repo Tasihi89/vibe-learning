@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<title>设置 · Vibe Learning</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root {
+  color-scheme: light dark;
+  --paper: #F2F4F7;
+  --sheet: #FFFFFF;
+  --ink: #16202B;
+  --ink-2: #465363;
+  --ink-3: #7A8491;
+  --rule: #DCE1E7;
+  --accent: #2E44C6;
+  --accent-ink: #FFFFFF;
+  --accent-soft: #E8EBFB;
+  --ok: #1C7A51;
+  --ok-soft: #DDF1E6;
+  --warn: #9A6414;
+  --warn-soft: #FBEFD8;
+  --mute-soft: #ECEFF3;
+  --shadow: 0 1px 2px rgba(22, 32, 43, .05), 0 8px 28px rgba(22, 32, 43, .07);
+  --f-display: "Noto Serif SC", "Songti SC", "STSong", serif;
+  --f-body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0F141A; --sheet: #161C24; --ink: #E3E8EE; --ink-2: #A8B2BE; --ink-3: #737E8A; --rule: #27303B;
+    --accent: #8D9CFF; --accent-ink: #0F141A; --accent-soft: #222A4D;
+    --ok: #5BC693; --ok-soft: #163126;
+    --warn: #E5B25B; --warn-soft: #33280F;
+    --mute-soft: #1C242E;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 28px rgba(0, 0, 0, .35);
+  }
+}
+html, body { margin: 0; min-height: 100%; }
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { background: var(--paper); color: var(--ink); font: 15px/1.6 var(--f-body); -webkit-font-smoothing: antialiased; }
+button, select { font: inherit; color: inherit; }
+.page { --z: clamp(1, 100vw / 1440px, 1.25); zoom: var(--z); max-width: 780px; margin: 0 auto; padding: 30px 24px 90px; }
+.topbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 26px; }
+.back { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); text-decoration: none; font-size: 14px; padding: 6px 10px; margin-left: -10px; border-radius: 8px; transition: color .15s, background .15s; }
+.back:hover { color: var(--ink); background: var(--mute-soft); }
+.back svg { opacity: .8; }
+h1 { margin: 0; font: 600 30px/1.25 var(--f-display); letter-spacing: .02em; }
+.lede { margin: 8px 0 0; color: var(--ink-2); font-size: 14.5px; }
+.using { margin-top: 22px; display: flex; align-items: center; gap: 12px; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--rule)); border-radius: 14px; background: var(--sheet); box-shadow: var(--shadow); }
+.using .mark { width: 38px; height: 38px; border-radius: 11px; flex: none; display: grid; place-items: center; font: 700 16px/1 var(--f-body); background: var(--accent-soft); color: var(--accent); }
+.using .who { min-width: 0; flex: 1; }
+.using .who b { display: block; font-size: 15.5px; font-weight: 600; line-height: 1.35; }
+.using .who span { display: block; margin-top: 2px; color: var(--ink-2); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.using .live { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-3); }
+.using .live i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+.using.bad .live { color: var(--warn); }
+.using.bad .live i { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+h2 { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 34px 4px 12px; font-size: 13px; font-weight: 600; color: var(--ink-3); letter-spacing: .04em; }
+.recheck { display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; padding: 3px 4px; margin: -3px -4px; border-radius: 6px; color: var(--ink-3); font-size: 12.5px; cursor: pointer; }
+.recheck:hover { color: var(--accent); }
+.recheck svg { width: 13px; height: 13px; }
+.recheck.spinning svg { animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.eng { position: relative; min-width: 0; text-align: left; display: flex; flex-direction: column; gap: 10px; padding: 16px 16px 14px; border: 1.5px solid var(--rule); border-radius: 16px; background: var(--sheet); cursor: pointer; transition: border-color .15s, box-shadow .15s, transform .15s, background .15s; }
+.eng:hover { border-color: color-mix(in srgb, var(--accent) 42%, var(--rule)); box-shadow: var(--shadow); transform: translateY(-1px); }
+.eng:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
+.eng.sel { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 55%, var(--sheet)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 11%, transparent); }
+.eng.off { cursor: default; }
+.eng.off:hover { transform: none; box-shadow: none; border-color: var(--rule); }
+.eng-top { display: flex; align-items: center; gap: 11px; }
+.eng .mark { width: 38px; height: 38px; border-radius: 11px; flex: none; display: grid; place-items: center; font: 700 15px/1 var(--f-body); background: var(--accent-soft); color: var(--accent); }
+.eng.off .mark { background: var(--mute-soft); color: var(--ink-3); }
+.eng .t { min-width: 0; flex: 1; }
+.eng .t b { display: block; font-size: 15.5px; font-weight: 600; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.eng .t span { display: block; color: var(--ink-2); font-size: 12.5px; line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.check { position: absolute; top: 12px; right: 12px; width: 21px; height: 21px; border-radius: 50%; display: grid; place-items: center; border: 1.5px solid var(--rule); background: var(--sheet); color: transparent; transition: background .15s, border-color .15s, color .15s; }
+.eng.sel .check { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.eng-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px 2px 8px; border-radius: 999px; font-size: 12px; line-height: 1.5; white-space: nowrap; }
+.pill i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.pill.ok { background: var(--ok-soft); color: var(--ok); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
+.pill.mut { background: var(--mute-soft); color: var(--ink-3); }
+.ver { font: 12px/1.4 var(--f-mono); color: var(--ink-3); }
+.path { color: var(--ink-3); font: 11.5px/1.4 var(--f-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 16px; }
+.talk { margin: 0; color: var(--ink-2); font-size: 12.5px; line-height: 1.5; }
+.panel { border: 1px solid var(--rule); border-radius: 16px; background: var(--sheet); padding: 15px 16px; }
+.model-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.model-row label { font-size: 14px; color: var(--ink); font-weight: 500; flex: none; }
+.select-wrap { position: relative; flex: 1; min-width: 220px; }
+.select-wrap select { appearance: none; -webkit-appearance: none; width: 100%; padding: 10px 38px 10px 13px; border: 1px solid var(--rule); border-radius: 11px; background: var(--paper); font-size: 14px; line-height: 1.4; cursor: pointer; }
+.select-wrap select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent); }
+.select-wrap select:disabled { cursor: default; color: var(--ink-3); }
+.select-wrap svg { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--ink-3); }
+.note { margin: 9px 0 0; color: var(--ink-3); font-size: 12.5px; line-height: 1.55; }
+.foot { margin: 26px 4px 0; color: var(--ink-3); font-size: 12.5px; line-height: 1.65; }
+.foot code { font: 12px var(--f-mono); background: var(--mute-soft); padding: 1px 5px; border-radius: 5px; }
+.err { margin-top: 16px; padding: 12px 14px; border-radius: 12px; background: var(--warn-soft); color: var(--warn); font-size: 13.5px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.err button { border: 1px solid currentColor; background: transparent; color: inherit; border-radius: 8px; padding: 4px 10px; font-size: 12.5px; cursor: pointer; }
+.sk { height: 124px; border-radius: 16px; border: 1px solid var(--rule); background: linear-gradient(100deg, var(--sheet) 30%, color-mix(in srgb, var(--mute-soft) 80%, var(--sheet)) 50%, var(--sheet) 70%); background-size: 300% 100%; animation: shine 1.3s ease infinite; }
+@keyframes shine { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 12px); padding: 9px 16px; border-radius: 999px; background: var(--ink); color: var(--paper); font-size: 13.5px; box-shadow: var(--shadow); opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; z-index: 20; }
+.toast.on { opacity: 1; transform: translate(-50%, 0); }
+@media (max-width: 620px) {
+  .page { padding: 18px 16px 70px; }
+  h1 { font-size: 26px; }
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .using { align-items: flex-start; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
+</style>
+
+<main class="page">
+  <div class="topbar">
+    <a class="back" id="back" href="/"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="back-text">首页</span></a>
+  </div>
+  <h1>设置</h1>
+  <p class="lede">选一个装在这台电脑上的 AI 来回答问题。</p>
+
+  <section class="using" id="using" hidden>
+    <div class="mark" id="using-mark"></div>
+    <div class="who"><b id="using-name"></b><span id="using-sub"></span></div>
+    <div class="live" id="using-live"><i></i>下一题起生效</div>
+  </section>
+
+  <div class="err" id="err" hidden><span id="err-text">没连上本机服务。</span><button type="button" id="err-retry">重试</button></div>
+
+  <h2>用哪个 AI 回答<button type="button" class="recheck" id="recheck"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>重新检测</span></button></h2>
+  <div class="grid" id="grid" aria-live="polite" role="radiogroup" aria-label="AI 引擎">
+    <div class="sk"></div><div class="sk"></div><div class="sk"></div><div class="sk"></div>
+  </div>
+
+  <h2>模型</h2>
+  <section class="panel">
+    <div class="model-row">
+      <label for="model">这个引擎用</label>
+      <div class="select-wrap">
+        <select id="model" disabled><option>正在检测…</option></select>
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+    </div>
+    <p class="note" id="model-note"></p>
+  </section>
+
+  <p class="foot" id="foot">换引擎只影响之后的回答；学过的项目、问答和图片都不会变。</p>
+</main>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script type="application/json" id="settings-data">__SETTINGS_JSON__</script>
+<script>
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  let boot = {};
+  try { boot = JSON.parse($('settings-data').textContent) || {}; } catch { /* 直接打开的文件 */ }
+  const S = { engines: [], engine: boot.engine || 'atomcode', loading: true, saving: false, error: '' };
+  // 从学习页点进来时，左上角回学习页；直接打开时回首页
+  try {
+    const ref = new URL(document.referrer);
+    if (ref.origin === location.origin && !ref.pathname.startsWith('/settings')) {
+      $('back-text').textContent = '返回';
+      $('back').addEventListener('click', (ev) => { if (history.length > 1) { ev.preventDefault(); history.back(); } });
+    }
+  } catch { /* 直接打开或没有来源页 */ }
+  let toastTimer = 0;
+  function toast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.hidden = false;
+    requestAnimationFrame(() => el.classList.add('on'));
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.classList.remove('on'); setTimeout(() => { el.hidden = true; }, 220); }, 1900);
+  }
+  const current = () => S.engines.find((e) => e.id === S.engine) || null;
+  const isReady = (e) => e && e.status === 'ready';
+  const modelLabel = (e) => {
+    if (!e) return '';
+    const ms = e.models || [];
+    const cur = ms.find((m) => String(m.value || '') === String(e.currentModel || ''));
+    if (cur) return cur.label;
+    return e.currentModel || '默认模型';
+  };
+
+  function renderUsing() {
+    const e = current();
+    if (!e) { $('using').hidden = true; return; }
+    $('using').hidden = false;
+    $('using-mark').textContent = e.mark || (e.name || '?').slice(0, 1);
+    $('using-name').textContent = e.name;
+    $('using-sub').textContent = [e.sub, modelLabel(e)].filter(Boolean).join(' · ');
+    const ready = isReady(e);
+    $('using').classList.toggle('bad', !ready);
+    $('using-live').innerHTML = ready ? '<i></i>下一题起生效' : '<i></i>' + (e.status === 'login' ? '还没登录，先登录再用' : '这台电脑上没找到');
+  }
+
+  function statusPill(e) {
+    if (e.status === 'ready') return '<span class="pill ok"><i></i>' + esc(e.statusText || '可用') + '</span>';
+    if (e.status === 'login') return '<span class="pill warn"><i></i>' + esc(e.statusText || '未登录') + '</span>';
+    return '<span class="pill mut"><i></i>' + esc(e.statusText || '未安装') + '</span>';
+  }
+
+  function renderCards() {
+    if (S.loading) return;
+    const grid = $('grid');
+    if (!S.engines.length) { grid.innerHTML = '<p class="note">没有检测到可用的 AI 命令行。</p>'; return; }
+    grid.innerHTML = S.engines.map((e) => {
+      const sel = e.id === S.engine;
+      const ready = isReady(e);
+      return '<button type="button" class="eng' + (sel ? ' sel' : '') + (ready ? '' : ' off') + '" data-eng="' + esc(e.id) + '" role="radio" aria-checked="' + sel + '">' +
+        '<span class="check"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>' +
+        '<div class="eng-top"><div class="mark">' + esc(e.mark || '') + '</div><div class="t"><b>' + esc(e.name) + '</b><span>' + esc(e.sub || '') + '</span></div></div>' +
+        '<div class="eng-row">' + statusPill(e) + '<span class="ver">' + esc(e.version ? 'v' + e.version : '') + '</span></div>' +
+        '<div class="path" title="' + esc(e.path || '') + '">' + esc(e.path || '') + '</div>' +
+        (e.note ? '<p class="talk">' + esc(e.note) + '</p>' : '') + '</button>';
+    }).join('');
+  }
+
+  function renderModel() {
+    const e = current();
+    const sel = $('model');
+    const note = $('model-note');
+    if (!e) { sel.disabled = true; sel.innerHTML = '<option>—</option>'; note.textContent = ''; return; }
+    const ms = e.models || [];
+    if (ms.length <= 1) {
+      sel.innerHTML = '<option>' + esc(modelLabel(e)) + '</option>';
+      sel.disabled = true;
+      note.textContent = e.modelNote || '';
+      return;
+    }
+    sel.disabled = !isReady(e);
+    const cur = String(e.currentModel || '');
+    sel.innerHTML = ms.map((m) => '<option value="' + esc(m.value) + '"' + (String(m.value) === cur ? ' selected' : '') + '>' + esc(m.label) + '</option>').join('');
+    note.textContent = e.modelNote || '';
+  }
+
+  function render() {
+    $('err').hidden = !S.error;
+    $('err-text').textContent = S.error || '';
+    renderUsing();
+    renderCards();
+    renderModel();
+  }
+
+  async function load(refresh) {
+    S.loading = true;
+    S.error = '';
+    $('recheck').classList.add('spinning');
+    if (refresh || !S.engines.length) { $('grid').innerHTML = '<div class="sk"></div><div class="sk"></div><div class="sk"></div><div class="sk"></div>'; $('using').hidden = true; }
+    try {
+      const r = await fetch('/api/engines' + (refresh ? '?refresh=1' : ''), { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      S.engines = Array.isArray(j.engines) ? j.engines : [];
+      if (j.engine) S.engine = j.engine;
+      S.loading = false;
+    } catch {
+      S.loading = false;
+      S.error = location.protocol === 'file:' ? '没连上本机服务。' : '没连上本机服务，请确认 Vibe Learning 正在运行。';
+    }
+    $('recheck').classList.remove('spinning');
+    render();
+    if (refresh && !S.error) toast('已重新检测');
+  }
+
+  async function save(patch, okMsg) {
+    if (S.saving) return false;
+    S.saving = true;
+    try {
+      const r = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+      const j = await r.json();
+      if (!r.ok || !j.ok) throw new Error(j.error || 'save');
+      const e = current();
+      if (typeof patch.model === 'string' && e) e.currentModel = patch.model;
+      if (typeof j.engine === 'string') S.engine = j.engine;
+      render();
+      if (okMsg) toast(okMsg);
+      return true;
+    } catch {
+      toast('没保存上，再试一次');
+      return false;
+    } finally {
+      S.saving = false;
+    }
+  }
+
+  $('grid').addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-eng]');
+    if (!b || S.saving) return;
+    const e = S.engines.find((x) => x.id === b.dataset.eng);
+    if (!e) return;
+    if (!isReady(e)) {
+      toast(e.status === 'login' ? '还没登录，登录后再选它' : '这台电脑上没找到它');
+      return;
+    }
+    if (e.id === S.engine) return;
+    const prev = S.engine;
+    S.engine = e.id;
+    render();
+    const ok = await save({ engine: e.id }, '已切换到 ' + e.name + '，下一题生效');
+    if (!ok) { S.engine = prev; render(); }
+  });
+
+  $('model').addEventListener('change', async () => {
+    const e = current();
+    if (!e || S.saving) return;
+    const v = $('model').value;
+    const old = e.currentModel;
+    e.currentModel = v;
+    renderUsing();
+    const ok = await save({ engine: e.id, model: v }, '已保存模型设置');
+    if (!ok) { e.currentModel = old; render(); }
+  });
+  $('recheck').addEventListener('click', () => load(true));
+  $('err-retry').addEventListener('click', () => load(true));
+
+  // 预填一下当前引擎，页面先有内容；检测结果回来再换
+  render();
+  load(false);
+})();
+</script>
+</body>
+</html>

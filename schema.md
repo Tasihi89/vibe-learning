@@ -5,7 +5,7 @@
 | 文件 | 谁写 | 内容 |
 |---|---|---|
 | `profile.json` | 学习者（可选） | `{"learner": "学习者是谁、喜欢怎么学"}`，新开的项目都带上这段；没有就用默认的 |
-| `settings.json` | 学习者（可选） | `{"readAnywhere": true}`：页面上的 AI 能读这台电脑上所有的文件。不写的话，只读得到项目自己的文件夹和 `sources` 里写的路径 |
+| `settings.json` | 学习者（可选） | 见下面「settings.json」一节 |
 | `server.log` | 服务 | 日志 |
 | `<slug>/topic.json` | 首页开项目时服务写，后台开题再补全 | 项目名、学习者、资料在哪、底稿、起步问题 |
 | `<slug>/data/qa/<id>.json` | 页面写 | 一次问答 |
@@ -17,7 +17,30 @@
 
 学习页不再生成 `index.html`：服务每次打开都用 `template.html` 现场生成。以前留下的 `index.html`、`meta.json` 没用了，留着不影响。
 
-学习者的问答和资料，不改不删，除非学习者要求。改数据前先看清每个文件是谁写的，学习者可能刚在页面上问过。
+学习者问答和资料，不改不删，除非学习者要求。改数据前先看清每个文件是谁写的，学习者可能刚在页面上问过。
+
+## settings.json
+
+页面上的 AI 用哪个命令行、哪个模型，都在数据目录的 `settings.json` 里写。整份文件可选，不写也有默认。设置页（`/settings/`）点选保存时会改这里的 `engine` 和对应引擎的模型键，其他字段原样保留。
+
+```jsonc
+{
+  "engine": "doubao",              // atomcode（默认）、agy（Gemini CLI）、doubao（豆包 CLI）或 claude（Claude Code）
+  "atomcodePath": "C:\\…\\atomcode.exe",  // 可选：AtomCode 装在哪；不写就找 PATH 和 %LOCALAPPDATA%\\AtomCode
+  "atomcodeModel": "AtomGit-Qwen4-35B-A3B",  // 可选：AtomCode 配置里的模型条目名，传成 --provider；不写用它的默认模型
+  "agyPath": "C:\\…\\agy.exe",     // 可选：agy 装在哪；不写就找 PATH 和 %LOCALAPPDATA%\\agy\\bin
+  "agyModel": "gemini-4-hydrogen-high",  // 可选：传成 --model；不写用 agy 自己的默认模型
+  "agyEffort": "high",             // 可选：传成 --effort；不写不传
+  "doubaoPath": "C:\\…\\doubao.exe",  // 可选：豆包 CLI 在哪；不写先找 %LOCALAPPDATA%\\doubao_cli\\app\\current，再找 PATH
+  "doubaoModel": "person-deepseek-v4-1-flash-261017",  // 可选：传成 --model（doubao model list 里的 ID）；不写用豆包 CLI 默认的 DeepSeek V4.1 Flash
+  "doubaoEffort": "high",          // 可选：传成 --effort（low/medium/high/xhigh 等）；不写不传
+  "readAnywhere": true,            // atomcode / agy / doubao 下只改提示词，做不到硬限制；claude 下是真的放开读权限
+  "claudePath": "C:\\…\\claude.exe",      // 只有 engine 是 claude 时才用
+  "model": "opus",                 // 只有 claude 才用
+  "effort": "high",                // 只有 claude 才用；写 "" 就不传这个参数
+  "env": {}                        // 只有 claude 才用：网关地址、token 这类
+}
+```
 
 ## topic.json
 
