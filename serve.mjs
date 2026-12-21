@@ -441,15 +441,15 @@ async function ask(req, res, dir) {
   if (body === undefined) return;
   const turns = Array.isArray(body?.turns) ? body.turns.filter((t) => t && typeof t.content === 'string') : [];
   if (!turns.length) return json(res, 400, { error: 'turns' });
-  const useTools = body.tools !== false;
-  if (useTools) fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
+  const tools = body.tools === false ? 'none' : body.preview === true ? 'research' : 'learn';
+  if (tools === 'learn') fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
 
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
   const send = (o) => { if (!res.destroyed && !res.writableEnded) res.write(JSON.stringify(o) + '\n'); };
   const run = runAgent({
     prompt: flatten(turns),
     cwd: dir,
-    tools: useTools ? 'learn' : 'none',
+    tools,
     onDelta: (d) => send({ delta: d }),
     // 它去查资料了：告诉页面在查什么；之前说的话作废，回答以查完之后的为准
     onStatus: (s) => send({ status: s, reset: true }),

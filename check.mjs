@@ -202,6 +202,12 @@ const runner = `<script>
   const steps = [
     () => checkStream(),
     () => {
+      const button = document.getElementById('btn-continue');
+      if (!button || button.hidden || button.textContent.trim() !== '继续讲' || !button.disabled || button.form?.id !== 'ask-form') {
+        out.push({ where: '继续讲', kind: '输入框旁应显示离线时停用的快捷按钮', detail: '' });
+      }
+    },
+    () => {
       // 一张图分几页亮出来：只有一张图；第一页只有底子，翻一页多一样，只在第 2 页的那圈到第 3 页藏起来；最后停在第 2 页，看重画后还在不在
       const st = layer();
       if (!st) { out.push({ where: '一张图分几页亮', kind: '没画出来', detail: '' }); return; }
