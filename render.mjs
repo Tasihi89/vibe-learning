@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SVG_POLICY, validateViewBlock } from './visual-validator.mjs';
-import { VIEW_KINDS, SVG_VIEW_KINDS, validateStructuredView } from './view-schema.mjs';
+import { SVG_POLICY, validateViewBlock, validateBlockMath } from './visual-validator.mjs';
+import { VIEW_KINDS } from './view-schema.mjs';
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const SLUG = /^[a-z0-9][a-z0-9-]*$/;
@@ -52,26 +52,42 @@ function buildStaticShell(template, spec) {
     .replace('__SVG_POLICY_JSON__', () => svgPolicyJson);
   const titleIdx = withStatic.indexOf('__TITLE__');
   const topicIdx = withStatic.indexOf('__TOPIC_JSON__');
+  const initIdx = withStatic.indexOf('__INIT_DATA_JSON__');
   if (titleIdx !== -1 && topicIdx !== -1 && titleIdx < topicIdx) {
+    if (initIdx !== -1 && topicIdx < initIdx) {
+      return {
+        p0: withStatic.slice(0, titleIdx),
+        p1: withStatic.slice(titleIdx + '__TITLE__'.length, topicIdx),
+        p2: withStatic.slice(topicIdx + '__TOPIC_JSON__'.length, initIdx),
+        p3: withStatic.slice(initIdx + '__INIT_DATA_JSON__'.length),
+        raw: null,
+      };
+    }
     return {
       p0: withStatic.slice(0, titleIdx),
       p1: withStatic.slice(titleIdx + '__TITLE__'.length, topicIdx),
       p2: withStatic.slice(topicIdx + '__TOPIC_JSON__'.length),
+      p3: null,
       raw: null,
     };
   }
-  return { p0: null, p1: null, p2: null, raw: withStatic };
+  return { p0: null, p1: null, p2: null, p3: null, raw: withStatic };
 }
 
-function fillStaticShell(shell, topic) {
+function fillStaticShell(shell, topic, initData = null) {
   const title = escapeHtml(topic.title || 'Vibe Learning');
   const topicJson = embed(topic);
+  const initJson = initData != null ? embed(initData) : 'null';
   if (shell.p0 !== null) {
+    if (shell.p3 !== null) {
+      return shell.p0 + title + shell.p1 + topicJson + shell.p2 + initJson + shell.p3;
+    }
     return shell.p0 + title + shell.p1 + topicJson + shell.p2;
   }
   return shell.raw
     .replace('__TITLE__', () => title)
-    .replace('__TOPIC_JSON__', () => topicJson);
+    .replace('__TOPIC_JSON__', () => topicJson)
+    .replace('__INIT_DATA_JSON__', () => initJson);
 }
 
 function getStaticShellSync() {
@@ -132,22 +148,23 @@ async function getStaticShellAsync() {
   return entry.promise;
 }
 
-// 学习页：模板 + 这个项目的 topic.json + 回答格式
+// 学习页：模板 + 这个项目的 topic.json + 回答格式（可选附带首屏内联集合水合数据）
 // serve：给页面之前再加工一下（serve.mjs 用它接上学习画像）；check.mjs 不传，原样
-export function renderTopic(dir, serve = (t) => t) {
+export function renderTopic(dir, serve = (t) => t, initData = null) {
   const topic = serve(readJson(path.join(dir, 'topic.json')));
   if (!topic) return null;
-  return fillStaticShell(getStaticShellSync(), topic);
+  return fillStaticShell(getStaticShellSync(), topic, initData);
 }
 
-export async function renderTopicAsync(dir, serve = (t) => t) {
-  const [rawTopic, shell] = await Promise.all([
+export async function renderTopicAsync(dir, serve = (t) => t, initData = null) {
+  const [rawTopic, shell, resolvedInit] = await Promise.all([
     readJsonAsync(path.join(dir, 'topic.json')),
     getStaticShellAsync(),
+    initData,
   ]);
   const topic = await serve(rawTopic);
   if (!topic) return null;
-  return fillStaticShell(shell, topic);
+  return fillStaticShell(shell, topic, resolvedInit);
 }
 
 // 页面代码最后改动的时间：模板、回答格式或 SVG 白名单契约改了，开着的页面就刷新
@@ -340,15 +357,13 @@ function checkBlock(b, at, warnings, { card = false } = {}) {
   if (b.t === 'text' && !str(b.md)) warnings.push(`${at}：text 缺 md`);
   if (b.t === 'img' && !(Array.isArray(b.items) && b.items.length && b.items.every((it) => str(it?.src)))) warnings.push(`${at}：img 要有 items，每一项要有 src`);
   if (b.t === 'fold' && (!str(b.title) || !str(b.md))) warnings.push(`${at}：fold 要有 title 和 md`);
+  if (b.t === 'text' || b.t === 'fold') {
+    const mr = validateBlockMath(b, { where: at });
+    for (const err of mr.errors) warnings.push(err);
+  }
   if (b.t !== 'view') return;
   if (!VIEW_KINDS.includes(b.kind)) { warnings.push(`${at}：kind「${b.kind}」不认识，只能是 ${VIEW_KINDS.join(' / ')}`); return; }
-  if (SVG_VIEW_KINDS.includes(b.kind)) {
-    const vr = validateViewBlock(b, { where: at, card });
-    for (const err of vr.errors) warnings.push(err);
-    for (const warn of vr.warnings || []) warnings.push(warn);
-  } else {
-    const sr = validateStructuredView(b, { where: at });
-    for (const err of sr.errors) warnings.push(err);
-    for (const warn of sr.warnings) warnings.push(warn);
-  }
+  const vr = validateViewBlock(b, { where: at, card });
+  for (const err of vr.errors) warnings.push(err);
+  for (const warn of vr.warnings || []) warnings.push(warn);
 }
