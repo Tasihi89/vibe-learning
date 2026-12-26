@@ -170,7 +170,7 @@ button.trail-i:hover { color: var(--accent); }
 .status { font-size: 13px; color: var(--ink-3); display: flex; align-items: center; gap: 8px; }
 .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .25; } }
-.a-text.typing > :last-child::after { content: ""; display: inline-block; width: .45em; height: 1.05em; margin-left: 3px; vertical-align: -.15em; border-radius: 2px; background: var(--accent); animation: pulse 1s ease-in-out infinite; }
+.a-text.typing > :last-child::after, .fold.typing > summary::after { content: ""; display: inline-block; width: .45em; height: 1.05em; margin-left: 3px; vertical-align: -.15em; border-radius: 2px; background: var(--accent); animation: pulse 1s ease-in-out infinite; }
 .saved { align-self: flex-start; border: 1px solid var(--ok); background: var(--ok-soft); color: var(--ok); border-radius: 8px; padding: 6px 12px; font-size: 13.5px; cursor: pointer; text-align: left; }
 .composer { border-top: 1px solid var(--rule); background: var(--sheet); }
 .composer .grid { padding-top: 10px; padding-bottom: 12px; }
@@ -648,7 +648,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     <button type="button" class="btn" id="btn-retells" data-go="~r" hidden>复述</button>
     <button type="button" class="btn" id="btn-map" aria-pressed="false" title="所有页和问题画成一张地图">地图</button>
     <button type="button" class="btn" id="btn-tour">教程</button>
-    <button type="button" class="btn vl-theme-btn" data-theme-toggle title="切换明暗" aria-label="切换明暗"><svg class="to-dark" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4 8.2 8.2 0 1 0 20 14.2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><svg class="to-light" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+    <button type="button" class="btn vl-theme-btn" data-theme-toggle aria-pressed="false" title="切换明暗" aria-label="切换明暗"><svg class="to-dark" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4 8.2 8.2 0 1 0 20 14.2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><svg class="to-light" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
   </header>
 
   <section class="view" aria-label="问答">
@@ -701,12 +701,20 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 <script type="application/json" id="topic-data">__TOPIC_JSON__</script>
 <script type="application/json" id="spec-data">__SPEC_JSON__</script>
 <script type="application/json" id="svg-policy-data">__SVG_POLICY_JSON__</script>
+<script type="application/json" id="init-data">__INIT_DATA_JSON__</script>
 <script>
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
   // 项目本身。刚开的项目，后台起好标题和底稿后会换成新的（见 topicChanged）
   let TOPIC = JSON.parse($('topic-data').textContent);
+  // 服务端首屏内联的初始问答快照（与测试注入的 window.__VL_DATA 分离，避免生产环境误触发测试开关）
+  let INIT_DATA = null;
+  try {
+    const el = $('init-data');
+    if (el && el.textContent) INIT_DATA = JSON.parse(el.textContent);
+  } catch { INIT_DATA = null; }
+  const HYDRATE_DATA = window.__VL_DATA || INIT_DATA;
   // 这次提问用的模式：打开话题时用话题存的模式（老话题默认深度思考）；在提问框上切了就记下来
   // 自定义 API（custom）：这个浏览器里存了配置才能选，回答由页面自己直连（见 vendor/vl-custom-api.js）
   const VLC = window.VLCustom || null;
@@ -1409,6 +1417,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (!o || typeof o !== 'object') continue;
       if (o.t === 'text' && str(o.md)) blocks.push(o.ask === true ? { t: 'text', md: String(o.md), ask: true } : { t: 'text', md: String(o.md) });
       else if (o.t === 'view' && RENDER[o.kind]) blocks.push(o);
+      else if (o.t === 'fold' && str(o.title) && str(o.md)) {
+        const b = { t: 'fold', title: String(o.title), md: String(o.md) };
+        if (str(o.kind)) b.kind = String(o.kind).trim();
+        blocks.push(b);
+      }
       else if (o.t === 'saved' && str(o.path)) blocks.push({ t: 'saved', path: String(o.path), note: String(o.note || '') });
     }
     if (!blocks.length && str(raw)) blocks.push({ t: 'text', md: String(raw).trim() });
@@ -1982,7 +1995,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     clearPendingPreview(p);
     if (p.frame) { cancelAnimationFrame(p.frame); p.frame = 0; }
     if (S.pends.get(p.t || '') === p) S.pends.delete(p.t || '');
-    const qa = { id: p.qid || newId(), at: p.at || now(), q: p.q, images: p.images, fnames: p.fnames, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, blocks, interrupted: interrupted || undefined, dropped: dropped > 0 ? dropped : undefined };
+    const qa = { id: p.qid || newId(), at: p.at || now(), q: p.q, images: p.images, fnames: p.fnames, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, card: p.card || undefined, blocks, interrupted: interrupted || undefined, dropped: dropped > 0 ? dropped : undefined };
     if (!p.card && !interrupted) qa.invite = pickInvite(qa) || undefined;
     const pre = 'pending:' + p.qid + ':';
     for (const k of Object.keys(S.stepAt)) if (k.startsWith(pre)) { S.stepAt[qa.id + ':' + k.slice(pre.length)] = S.stepAt[k]; delete S.stepAt[k]; }
@@ -2212,10 +2225,15 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     return st;
   }
+  function foldTailHTML(o) {
+    const kind = str(o.kind) ? String(o.kind).trim() : '';
+    return '<details class="fold' + (kind ? ' fold-' + esc(kind) : '') + ' typing"><summary>' + mathText(o.title) + '</summary>' + (str(o.md) ? '<div class="md">' + md(o.md) + '</div>' : '') + '</details>';
+  }
   function liveTailHTML(L, tail) {
     const o = tail >= 0 ? repair((L.text || '').slice(tail)) : null;
     if (o && o.t === 'text' && str(o.md)) return '<div class="md a-text typing">' + md(o.md) + '</div>';
     if (o && o.t === 'view' && RENDER[o.kind]) return viewHTML(o, true);
+    if (o && o.t === 'fold' && str(o.title)) return foldTailHTML(o);
     return '';
   }
   function liveInner(L) {
@@ -2702,6 +2720,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (o && o.t === 'text' && str(o.md)) {
       clearPendingPreview(p);
       return '<div class="md a-text typing">' + md(o.md) + '</div>';
+    }
+    if (o && o.t === 'fold' && str(o.title)) {
+      clearPendingPreview(p);
+      return foldTailHTML(o);
     }
     if (o && o.t === 'view' && RENDER[o.kind]) {
       if (o.kind === 'draw' || o.kind === 'steps') {
@@ -5420,9 +5442,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   S.trail = trailOf(here());
   if (here().y != null) scrollMemo[S.page] = here().y;
   renderComposer();
-  if (window.__VL_DATA) {
-    S.qas = arr(window.__VL_DATA.qa).slice().sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  if (HYDRATE_DATA && Array.isArray(HYDRATE_DATA.qa)) {
+    S.qas = arr(HYDRATE_DATA.qa).slice().sort((a, b) => String(a.at).localeCompare(String(b.at)));
     invalidateQAIndex();
+  }
+  if (window.__VL_DATA) {
     window.__VL_TEST = {
       setLive(L) { S.lives = L ? [L] : []; S.liveAt = Date.now(); liveChanged(); },
       scan,
@@ -5547,12 +5571,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (s.order) list.sort((a, b) => String((a.data && a.data[s.order]) ?? '').localeCompare(String((b.data && b.data[s.order]) ?? '')));
       s.cb({ docs: list.map((d) => ({ id: d.id, data: () => d.data })), changes });
     };
+    const hydrateData = () => window.__VL_DATA || (typeof INIT_DATA !== 'undefined' ? INIT_DATA : null);
     const canHydrate = (s, target) => {
-      if (!window.__VL_DATA || !Array.isArray(window.__VL_DATA[s.key]) || !window.__VL_DATA.revs) return false;
+      const hd = hydrateData();
+      if (!hd || !Array.isArray(hd[s.key]) || !hd.revs) return false;
       const pre = s.key + '/';
       const tKeys = Object.keys(target);
-      const dRevs = window.__VL_DATA.revs;
-      if (tKeys.length !== window.__VL_DATA[s.key].length) return false;
+      const dRevs = hd.revs;
+      if (tKeys.length !== hd[s.key].length) return false;
       return tKeys.every((k) => k.startsWith(pre) && dRevs[k] === target[k]);
     };
     async function fire(s) {
@@ -5564,8 +5590,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       try {
         if (!s.loaded) {
           if (canHydrate(s, target)) {
+            const hd = hydrateData();
             s.cache.clear();
-            for (const d of window.__VL_DATA[s.key]) if (d && d.id) s.cache.set(pre + d.id, { id: d.id, data: d, rev: target[pre + d.id] });
+            for (const d of hd[s.key]) if (d && d.id) s.cache.set(pre + d.id, { id: d.id, data: d, rev: target[pre + d.id] });
             s.loaded = true;
             if (n === s.seq) emitSnap(s, { full: true, changed: [], deleted: [] });
             return;
