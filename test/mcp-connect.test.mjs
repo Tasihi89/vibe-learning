@@ -121,7 +121,7 @@ test('真浏览器里：输密码点同意，带着授权码回到 Claude；作�
     const m = JSON.parse(e.data);
     if (waits.has(m.id)) { waits.get(m.id)(m); waits.delete(m.id); }
     if (m.method === 'Fetch.requestPaused') {
-      toClaude.push(m.params.request);
+      if (new URL(m.params.request.url).pathname === '/api/mcp/auth_callback') toClaude.push(m.params.request);
       send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: 200, body: Buffer.from('<title>back</title>').toString('base64') });
     }
   };
