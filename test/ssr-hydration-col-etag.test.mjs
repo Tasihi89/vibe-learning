@@ -177,7 +177,8 @@ async function launchCdpBrowser(t) {
   });
 
   let wsUrl = null;
-  for (let i = 0; i < 100; i++) {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
     try {
       const r = await fetch(`http://127.0.0.1:${cdpPort}/json`, { signal: AbortSignal.timeout(1500) });
       if (r.ok) {
