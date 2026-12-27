@@ -36,7 +36,29 @@ const ROOT = process.env.VIBE_LEARNING_HOME || process.env.VISUAL_LEARNING_HOME 
 const PORT = Number(process.env.VIBE_LEARNING_PORT || process.env.VISUAL_LEARNING_PORT) || 4178;
 const BASE = `http://${HOST}:${PORT}`;
 // 谁能进、AI 能动什么：都在这两个文件里，这里只用
-const { PUBLIC_HOST, createServer, listen, hasPasswordGate, html } = createAccess({ root: ROOT, port: PORT, here: HERE, json, agentKind });
+const { PUBLIC_HOST, createServer, listen, hasPasswordGate, html: sendPage } = createAccess({ root: ROOT, port: PORT, here: HERE, json, agentKind });
+// 页面里引用的 /_vendor/ 文件带上内容指纹（?v=…）：Cloudflare 会把这些文件在边缘缓存好几天，
+// 不带指纹时新部署的样式/脚本拿到的还是旧版（2026-12-27 明暗按钮没样式、点了没反应就是这样）
+const VENDOR_VER = new Map(); // rel -> { mtimeMs, size, v }
+function vendorVersion(rel) {
+  const f = path.resolve(HERE, 'vendor', rel);
+  if (!f.startsWith(path.join(HERE, 'vendor') + path.sep)) return '';
+  let st;
+  try { st = fs.statSync(f); } catch { return ''; }
+  const hit = VENDOR_VER.get(rel);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.v;
+  let v = '';
+  try { v = crypto.createHash('sha1').update(fs.readFileSync(f)).digest('hex').slice(0, 10); } catch { return ''; }
+  VENDOR_VER.set(rel, { mtimeMs: st.mtimeMs, size: st.size, v });
+  return v;
+}
+export function versionVendorRefs(body) {
+  return String(body ?? '').replace(/(\s(?:src|href)=")\/_vendor\/([^"?#]+)"/g, (m, pre, rel) => {
+    const v = vendorVersion(rel);
+    return v ? `${pre}/_vendor/${rel}?v=${v}"` : m;
+  });
+}
+function html(res, body) { return sendPage(res, versionVendorRefs(body)); }
 const { settings, settingsAsync, allowedVideoRoots, allowedVideoRootsAsync, spawnClaude, spawnAgy } = createPermissions({ root: ROOT, readJson, readJsonAsync });
 const LOG_FILE = path.join(ROOT, 'server.log');
 const SELF = fileURLToPath(import.meta.url);
