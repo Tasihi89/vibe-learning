@@ -20,6 +20,8 @@ const CLAUDE = { name: 'Claude', host: 'claude.ai', id: 'https://claude.ai/oauth
 const ANTIGRAVITY = { name: 'Antigravity', host: 'antigravity.google', id: 'https://antigravity.google/oauth/client-metadata.json', redirect: 'https://antigravity.google/oauth-callback', codeMs: 10 * 60 * 1000, note: '同意以后会显示一段授权码，只贴回你自己的 Antigravity，别发给任何人。' };
 const GEMINI = { name: 'Gemini', host: 'gemini.google.com', codeMs: 2 * 60 * 1000, note: '只会连到你登记过的那个 Google 账号。' };
 const GEMINI_CALLBACK = /^https:\/\/oauth-redirect\.googleusercontent\.com\/r\/user_bound_custom-mcp-[A-Za-z0-9_-][A-Za-z0-9._~-]{0,299}$/;
+// Gemini 自己来注册（RFC 7591）时只收 Google 的这六种回调：三个主机 × /r/、/a/，后缀是他那个账号的
+const GOOGLE_CALLBACK = /^https:\/\/oauth-redirect(?:-sandbox|-test)?\.googleusercontent\.com\/[ra]\/user_bound_custom-mcp-[A-Za-z0-9_-][A-Za-z0-9._~-]{0,299}$/;
 const FIXED_APPS = [CLAUDE, ANTIGRAVITY];
 const APP_ORIGINS = [CLAUDE, ANTIGRAVITY, GEMINI].map((a) => 'https://' + a.host);
 // Chrome 按 form-action 拦表单提交以后的每一次跳转，回调之后那边还会往哪跳（比如 Claude 桌面版的 claude:，Gemini 要再转一道）不归这里管，所以这一页不写这一条
@@ -366,6 +368,7 @@ function createGrants(file) {
     },
     list: (mark) => read().filter((g) => alive(g, mark)).map((g) => ({ id: g.id, client: clientOf(g), at: g.at, used: g.used })),
     revoke(id) { const grants = read(); const left = grants.filter((g) => g.id !== id); if (left.length < grants.length) write(left); },
+    uses: (client) => read().some((g) => clientOf(g) === client),
     revokeClient(client) { const grants = read(); const left = grants.filter((g) => clientOf(g) !== client); if (left.length < grants.length) write(left); },
   };
 }
@@ -380,6 +383,29 @@ function createGemini(file) {
     const id = 'vl-gemini-' + crypto.randomBytes(12).toString('base64url');
     const secret = 'vls_' + crypto.randomBytes(32).toString('base64url');
     writePrivate(file, { id, secret: sha256(secret), redirect, at: Date.now() });
+    return { id, secret };
+  };
+  return { get, register };
+}
+// 自己来注册的应用（眼下只有 Gemini）。注册本身什么也拿不到：回调只能是 Google 的，拿通行证还得他在授权页输密码同意
+const DCR_MAX = 20;
+function createRegistered(file, inUse) {
+  const read = () => { try { const { clients } = JSON.parse(fs.readFileSync(file, 'utf8')); return Array.isArray(clients) ? clients : []; } catch { return []; } };
+  const get = (id) => {
+    if (!/^vl-dcr-[A-Za-z0-9_-]{16}$/.test(id || '')) return null;
+    const c = read().find((x) => x.id === id);
+    return c && Array.isArray(c.redirects) && c.redirects.every((r) => GOOGLE_CALLBACK.test(r)) ? { ...GEMINI, id: c.id, redirects: c.redirects, ...(c.secret ? { secret: c.secret } : {}) } : null;
+  };
+  const register = (redirects, confidential) => {
+    const id = 'vl-dcr-' + crypto.randomBytes(12).toString('base64url');
+    const secret = confidential ? 'vls_' + crypto.randomBytes(32).toString('base64url') : '';
+    let clients = [...read(), { id, redirects, ...(secret ? { secret: sha256(secret) } : {}), at: Date.now() }];
+    // 太多了就先丢最早的、还没换到通行证的
+    while (clients.length > DCR_MAX) {
+      const i = clients.findIndex((c) => !inUse(c.id));
+      clients.splice(i < 0 ? 0 : i, 1);
+    }
+    writePrivate(file, { clients });
     return { id, secret };
   };
   return { get, register };
@@ -481,12 +507,15 @@ export function createAccess({ root, port, here, json, agentKind }) {
   const CODES = new Map(); // 授权码的哈希 -> { client, redirect, challenge, mark, exp, grant }，只在内存里
   const grants = createGrants(path.join(root, 'mcp-grants.json'));
   const gemini = createGemini(path.join(root, 'mcp-gemini.json'));
-  const appOf = (id) => FIXED_APPS.find((a) => a.id === id) || [gemini.get()].find((a) => a && a.id === id) || null;
+  const registered = createRegistered(path.join(root, 'mcp-clients.json'), (id) => grants.uses(id));
+  const appOf = (id) => FIXED_APPS.find((a) => a.id === id) || [gemini.get()].find((a) => a && a.id === id) || registered.get(id) || null;
+  const redirectsOf = (app) => app.redirects || [app.redirect];
+  let dcrWindow = [];
   // 和登录 cookie 一样带上密码哈希的指纹：换了密码，通行证全部失效
   const passwordMark = (h) => crypto.createHmac('sha256', sessionSecret()).update('mcp|' + h).digest('hex');
   const only = (p, k) => { const a = p.getAll(k); return a.length === 1 ? a[0] : ''; };
   const sameResource = (p) => !p.has('resource') || only(p, 'resource').replace(/\/$/, '') === RESOURCE;
-  const back = (app, state, o) => app.redirect + '?' + new URLSearchParams({ ...o, ...(state ? { state } : {}), iss: ISSUER });
+  const back = (to, state, o) => to + '?' + new URLSearchParams({ ...o, ...(state ? { state } : {}), iss: ISSUER });
   const redirect = (res, to) => { res.writeHead(303, { Location: to, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }); res.end(); };
 
   async function authorize(req, res, url, h) {
@@ -494,28 +523,29 @@ export function createAccess({ root, port, here, json, agentKind }) {
     if (req.method === 'POST' && !ALLOWED_ORIGINS.includes(req.headers.origin)) return json(res, 403, { error: 'origin' });
     const p = req.method === 'GET' ? url.searchParams : new URLSearchParams((await readRaw(req, 16384)) || '');
     const app = appOf(only(p, 'client_id'));
-    if (!app || only(p, 'redirect_uri') !== app.redirect) {
+    const to = only(p, 'redirect_uri');
+    if (!app || !redirectsOf(app).includes(to)) {
       const other = only(p, 'redirect_uri');
       const why = app?.secret && GEMINI_CALLBACK.test(other)
         ? `<p>Gemini 这次的回调地址和你登记的不一样：</p><p><code>${escHtml(other)}</code></p><p>确定是你自己刚点的连接，就用它<a href="/_connections/gemini">重新登记</a>。</p>`
-        : '<p>能连这个站点的只有 Claude、Antigravity，和你自己登记过的 Gemini。请回到那边重新连一次。</p>';
+        : '<p>能连这个站点的只有 Claude、Antigravity 和 Gemini。请回到那边重新点一次连接。</p>';
       return gatePage(here, res, 400, `<main class="box"><h1>这个连接请求不对</h1>${why}</main>`, CARD_CSS);
     }
     const state = only(p, 'state');
-    if (only(p, 'response_type') !== 'code') return redirect(res, back(app, state, { error: 'unsupported_response_type' }));
-    if (only(p, 'code_challenge_method') !== 'S256' || !/^[A-Za-z0-9_-]{43}$/.test(only(p, 'code_challenge'))) return redirect(res, back(app, state, { error: 'invalid_request' }));
-    if (!sameResource(p)) return redirect(res, back(app, state, { error: 'invalid_target' }));
-    const fields = { client_id: app.id, redirect_uri: app.redirect, response_type: 'code', code_challenge_method: 'S256', code_challenge: only(p, 'code_challenge'), resource: RESOURCE, state };
+    if (only(p, 'response_type') !== 'code') return redirect(res, back(to, state, { error: 'unsupported_response_type' }));
+    if (only(p, 'code_challenge_method') !== 'S256' || !/^[A-Za-z0-9_-]{43}$/.test(only(p, 'code_challenge'))) return redirect(res, back(to, state, { error: 'invalid_request' }));
+    if (!sameResource(p)) return redirect(res, back(to, state, { error: 'invalid_target' }));
+    const fields = { client_id: app.id, redirect_uri: to, response_type: 'code', code_challenge_method: 'S256', code_challenge: only(p, 'code_challenge'), resource: RESOURCE, state };
     if (req.method === 'GET') return consentPage(here, res, 200, app, fields, '');
-    if (only(p, 'decision') !== 'allow') return redirect(res, back(app, state, { error: 'access_denied' }));
+    if (only(p, 'decision') !== 'allow') return redirect(res, back(to, state, { error: 'access_denied' }));
     const err = await tryPassword(clientIp(req), only(p, 'password'), h);
     if (res.writableEnded || res.destroyed) return;
     if (err) return consentPage(here, res, err.code, app, fields, err.text);
     for (const [k, c] of CODES) if (c.exp + 10 * 60000 < Date.now()) CODES.delete(k);
     const code = crypto.randomBytes(32).toString('base64url');
-    CODES.set(sha256(code), { client: app.id, redirect: app.redirect, challenge: fields.code_challenge, mark: passwordMark(h), exp: Date.now() + app.codeMs, grant: '' });
+    CODES.set(sha256(code), { client: app.id, redirect: to, challenge: fields.code_challenge, mark: passwordMark(h), exp: Date.now() + app.codeMs, grant: '' });
     count('mcp_consent');
-    redirect(res, back(app, state, { code }));
+    redirect(res, back(to, state, { code }));
   }
   function authClient(req, p) {
     const basic = /^Basic ([A-Za-z0-9+/=]{1,2000})$/i.exec(req.headers.authorization || '');
@@ -562,15 +592,41 @@ export function createAccess({ root, port, here, json, agentKind }) {
     c.grant = g.id;
     send(g.tokens);
   }
+  // 应用自己来注册（Gemini 只走这条）。只收 Google 的回调，一分钟最多 10 个
+  async function register(req, res) {
+    if (req.method !== 'POST') return json(res, 405, { error: 'method' });
+    const now = Date.now();
+    dcrWindow = dcrWindow.filter((t) => now - t < 60000);
+    if (dcrWindow.length >= 10) return json(res, 429, { error: 'slow_down' });
+    let m;
+    try { m = JSON.parse((await readRaw(req, 16384)) || ''); } catch { m = null; }
+    const bad = (d) => json(res, 400, { error: 'invalid_client_metadata', error_description: d });
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return bad('body');
+    const uris = m.redirect_uris;
+    if (!Array.isArray(uris) || !uris.length || uris.length > 10 || !uris.every((u) => typeof u === 'string' && GOOGLE_CALLBACK.test(u))) return json(res, 400, { error: 'invalid_redirect_uri' });
+    const method = m.token_endpoint_auth_method ?? 'client_secret_basic';
+    if (!['none', 'client_secret_basic', 'client_secret_post'].includes(method)) return bad('token_endpoint_auth_method');
+    for (const [k, ok] of [['grant_types', ['authorization_code', 'refresh_token']], ['response_types', ['code']]]) {
+      if (m[k] !== undefined && (!Array.isArray(m[k]) || !m[k].every((x) => ok.includes(x)))) return bad(k);
+    }
+    dcrWindow.push(now);
+    const { id, secret } = registered.register([...new Set(uris)], method !== 'none');
+    count('mcp_register');
+    json(res, 201, {
+      client_id: id, ...(secret ? { client_secret: secret, client_secret_expires_at: 0 } : {}), client_id_issued_at: Math.floor(now / 1000),
+      client_name: GEMINI.name, redirect_uris: [...new Set(uris)], token_endpoint_auth_method: method, grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
+    });
+  }
   // 授权要用的几个地址，不用登录就能打开。返回 true 表示已经回了
   async function oauth(req, res, url, h) {
+    if (url.pathname === '/_oauth/register') return await register(req, res), true;
     if (url.pathname === '/_oauth/authorize') return await authorize(req, res, url, h), true;
     if (url.pathname === '/_oauth/token') return await token(req, res, h), true;
     if (req.method !== 'GET') return false;
     if (url.pathname === META || url.pathname === META + '/mcp') return json(res, 200, { resource: RESOURCE, resource_name: 'Vibe Learning', authorization_servers: [ISSUER], scopes_supported: ['read'], bearer_methods_supported: ['header'] }), true;
     if (url.pathname === '/.well-known/oauth-authorization-server') {
       return json(res, 200, {
-        issuer: ISSUER, authorization_endpoint: ISSUER + '/_oauth/authorize', token_endpoint: ISSUER + '/_oauth/token',
+        issuer: ISSUER, authorization_endpoint: ISSUER + '/_oauth/authorize', token_endpoint: ISSUER + '/_oauth/token', registration_endpoint: ISSUER + '/_oauth/register',
         scopes_supported: ['read', 'offline_access'], response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'],
         token_endpoint_auth_methods_supported: ['none', 'client_secret_basic', 'client_secret_post'], code_challenge_methods_supported: ['S256'],
         client_id_metadata_document_supported: true, authorization_response_iss_parameter_supported: true,
