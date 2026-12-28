@@ -1,4 +1,4 @@
-// 给 Claude 读的几个工具（/mcp）。能不能进由 access.mjs 管，这里只把学习记录整理成文字。
+// 给 Claude、Antigravity、Gemini 读的几个工具（/mcp）。能不能进由 access.mjs 管，这里只把学习记录整理成文字。
 // 只读：这个文件自己不碰文件，要读的由 serve.mjs 递进来；test/access-guard.test.mjs 守着工具名单和这一条。
 import { livePoints, pointsForProfile } from './mastery.mjs';
 

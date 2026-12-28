@@ -1,4 +1,4 @@
-// Claude 连上以后读到什么，和真浏览器里点同意、作废。谁能进、不能改数据那些在 test/access-guard.test.mjs
+// Claude、Antigravity、Gemini 连上以后读到什么，和真浏览器里点同意、作废。谁能进、不能改数据那些在 test/access-guard.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -87,8 +87,8 @@ test('项目：列表能筛，默认只给每问的开头，写了 full 才给�
   assert.match(await call('read_project', { project: 'nope' }), /^错：没有这个项目/);
 });
 
-// 真浏览器：开一个 Chrome 走授权页。去 claude.ai 的请求拦下来，不真的发出去
-test('真浏览器里：输密码点同意，带着授权码回到 Claude；作废按钮好用', { skip: !CHROME }, async (t) => {
+// 真浏览器：开一个 Chrome 走授权页。去 claude.ai 和谷歌的请求拦下来，不真的发出去
+test('真浏览器里：输密码点同意，带着授权码回到 Claude；作废按钮好用；登记 Gemini，跳两次也回得去', { skip: !CHROME }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-mcp-'));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-mcp-chrome-'));
   const [port, cdp] = [await freePort(), await freePort()];
@@ -121,8 +121,10 @@ test('真浏览器里：输密码点同意，带着授权码回到 Claude；作�
     const m = JSON.parse(e.data);
     if (waits.has(m.id)) { waits.get(m.id)(m); waits.delete(m.id); }
     if (m.method === 'Fetch.requestPaused') {
-      if (new URL(m.params.request.url).pathname === '/api/mcp/auth_callback') toClaude.push(m.params.request);
-      send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: 200, body: Buffer.from('<title>back</title>').toString('base64') });
+      const to = new URL(m.params.request.url);
+      if (to.pathname === '/api/mcp/auth_callback') toClaude.push(m.params.request);
+      if (to.host === 'oauth-redirect.googleusercontent.com') send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: 302, responseHeaders: [{ name: 'Location', value: 'https://gemini.google.com/linked' + to.search }] });
+      else send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: 200, body: Buffer.from('<title>back</title>').toString('base64') });
     }
   };
   const send = (method, params = {}) => new Promise((resolve, reject) => { const id = ++n; waits.set(id, (m) => (m.error ? reject(new Error(m.error.message)) : resolve(m.result))); ws.send(JSON.stringify({ id, method, params })); });
@@ -141,7 +143,7 @@ test('真浏览器里：输密码点同意，带着授权码回到 Claude；作�
     fs.writeFileSync(path.join(process.env.VL_SHOTS, name + '.png'), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   };
   await send('Page.enable');
-  await send('Fetch.enable', { patterns: [{ urlPattern: 'https://claude.ai/*' }] });
+  await send('Fetch.enable', { patterns: ['claude.ai', 'antigravity.google', 'oauth-redirect.googleusercontent.com', 'gemini.google.com'].map((h) => ({ urlPattern: `https://${h}/*` })) });
 
   const url = base + '/_oauth/authorize?' + new URLSearchParams({ client_id: 'https://claude.ai/oauth/mcp-oauth-client-metadata', redirect_uri: 'https://claude.ai/api/mcp/auth_callback', response_type: 'code', code_challenge: crypto.createHash('sha256').update('v'.repeat(50)).digest('base64url'), code_challenge_method: 'S256', state: 'abc', resource: base + '/mcp' });
   const type = (sel, v) => `document.querySelector(${JSON.stringify(sel)}).value = ${JSON.stringify(v)}`;
@@ -177,7 +179,39 @@ test('真浏览器里：输密码点同意，带着授权码回到 Claude；作�
   await run(click('button'));
   await until('document.querySelector(".conn")');
   await shot('connections');
+
+  const FIT = '({ over: document.documentElement.scrollWidth - innerWidth, small: [...document.querySelectorAll("button")].filter((x) => x.getBoundingClientRect().height < 40).length })';
+  const google = 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-100000000000000000001-' + 'learn-example-com-'.repeat(4) + 'x';
+  for (const [width, dark] of [[1100, false], [390, true]]) {
+    await open(base + '/_connections/gemini', width, dark);
+    assert.deepEqual(await run(FIT), { over: 0, small: 0 }, 'Gemini 登记页 ' + width);
+    await shot(`gemini-${width}${dark ? '-dark' : ''}`);
+  }
+  await run(type('[name=redirect]', google));
+  await run(type('[name=password]', 'open sesame'));
+  await run(click('button.main'));
+  await until('document.querySelector("input.copy")');
+  assert.deepEqual(await run(FIT), { over: 0, small: 0 });
+  await shot('gemini-done');
+  const [id, secret] = await run('[...document.querySelectorAll("input.copy")].map((x) => x.value)');
+  const askAs = (client_id, redirect_uri) => { const u = new URL(url); u.searchParams.set('client_id', client_id); u.searchParams.set('redirect_uri', redirect_uri); return u.href; };
+  await open(askAs(id, google), 390, false);
+  await shot('consent-gemini');
+  await run(type('[name=password]', 'open sesame'));
+  await run(click('[value=allow]'));
+  await until('location.host === "gemini.google.com"');
+  const code = await run('new URLSearchParams(location.search).get("code")');
+  const got = await fetch(base + '/_oauth/token', { method: 'POST', headers: { Authorization: 'Basic ' + Buffer.from(id + ':' + secret).toString('base64') }, body: new URLSearchParams({ grant_type: 'authorization_code', redirect_uri: google, code, code_verifier: 'v'.repeat(50) }) });
+  assert.equal(got.status, 200);
+  await open(askAs('https://antigravity.google/oauth/client-metadata.json', 'https://antigravity.google/oauth-callback'), 390, false);
+  await shot('consent-antigravity');
+  await run(type('[name=password]', 'open sesame'));
+  await run(click('[value=allow]'));
+  await until('location.host === "antigravity.google"');
+  await open(base + '/_connections/', 390, false);
+  assert.deepEqual(await run('[...document.querySelectorAll(".conn b")].map((x) => x.textContent)'), ['Claude', 'Gemini']);
+  await shot('connections-two');
   await run(click('.conn button'));
-  await until('!document.querySelector(".conn") && document.querySelector(".fine")');
+  await until('document.querySelectorAll(".conn").length === 1');
   assert.equal((await fetch(base + '/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + r.access_token } })).status, 401);
 });

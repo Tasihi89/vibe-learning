@@ -109,7 +109,11 @@ Antigravity IDE 本身不能被别的程序调用，这种用法要装官方命�
 
 放到服务器上给手机访问：设 `VIBE_LEARNING_LISTEN=0.0.0.0` 和 `VIBE_LEARNING_PUBLIC_HOST=你的域名`（不带协议，页面走 https），前面一定要有带口令或登录的代理，服务本身不做登录。
 
-让 Claude 直接读学习记录（可选）：放到服务器上、并且启用了自带的密码门（数据目录里有 `password-hash`，格式见 `access.mjs`）以后，站点多一个只读的 MCP 接口 `https://learn.example.com/mcp`。在 Claude 里添加自定义连接器，填这个地址；要选身份时选 Claude 自己公布的那个（CIMD）。连接时跳到站点自己的页面，输一次密码点同意。能读学习画像、卡点和误区、项目列表、点名的那个项目的问答文字；不能改任何东西，上传的文件和设置也读不到。作废在「学习画像」页底部的「已连接的应用」。前面的代理要把 `/mcp`、`/_oauth/`、`/_connections/` 和 `/.well-known/oauth-*` 原样转给服务，并保留 `Host` 和 `Authorization`。
+让 Claude、Antigravity 或 Gemini 直接读学习记录（可选）：放到服务器上、并且启用了自带的密码门（数据目录里有 `password-hash`，格式见 `access.mjs`）以后，站点多一个只读的 MCP 接口 `https://learn.example.com/mcp`。连接时跳到站点自己的页面，输一次密码点同意。能读学习画像、卡点和误区、项目列表、点名的那个项目的问答文字；不能改任何东西，上传的文件和设置也读不到。作废在「学习画像」页底部的「已连接的应用」。前面的代理要把 `/mcp`、`/_oauth/`、`/_connections/` 和 `/.well-known/oauth-*` 原样转给服务，并保留 `Host` 和 `Authorization`。
+
+- **Claude**：添加自定义连接器，填这个地址；要选身份时选 Claude 自己公布的那个（CIMD）。
+- **Antigravity**：在 Add custom MCP server 里填这个地址，认证留在 Automatic；或者在 `mcp_config.json` 的 `mcpServers` 里加 `"vibe-learning-remote": { "serverUrl": "https://learn.example.com/mcp" }`。同意以后把页面上的授权码贴回 Antigravity。这和上面的本机插件是两回事，可以都装。
+- **Gemini**：在网页版的 Settings → Connected Apps 里添加 custom app，填这个地址，展开 Advanced features 复制回调地址；打开站点的 `/_connections/gemini`，贴上回调地址、输密码，把生成的 Client ID 和密钥填回 Gemini。哪些账号和地区能用以 [Google 的说明](https://support.google.com/gemini/answer/17209137)为准。
 
 ## 想用 Codex 或别的 AI
 

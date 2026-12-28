@@ -209,20 +209,23 @@ test('敏感目录，用户批准了也不给，除非开了 readAnywhere', (t) 
   assert.deepEqual(p.sourceDirs(root), [ok, root]);
 });
 
-// ---------- 给 Claude 读的口子 /mcp ----------
+// ---------- 给 Claude、Antigravity、Gemini 读的口子 /mcp ----------
 const CLIENT = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
 const CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
 const VERIFIER = 'v'.repeat(50);
 const CHALLENGE = crypto.createHash('sha256').update(VERIFIER).digest('base64url');
 const FORM = 'application/x-www-form-urlencoded';
 const TOOLS = ['get_learning_profile', 'list_stuck_points', 'list_projects', 'read_project'];
-const ask = (over = {}) => ({ client_id: CLIENT, redirect_uri: CALLBACK, response_type: 'code', code_challenge: CHALLENGE, code_challenge_method: 'S256', state: 's&1"<', ...over });
-function claude(s) {
+const CLAUDE = { client_id: CLIENT, redirect_uri: CALLBACK };
+const ANTIGRAVITY = { client_id: 'https://antigravity.google/oauth/client-metadata.json', redirect_uri: 'https://antigravity.google/oauth-callback' };
+const GEMINI_CALLBACK = 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-100000000000000000001-learn-example-com';
+const ask = (over = {}) => ({ ...CLAUDE, response_type: 'code', code_challenge: CHALLENGE, code_challenge_method: 'S256', state: 's&1"<', ...over });
+function claude(s, app = CLAUDE, secret = {}) {
   const post = (url, fields, headers = {}) => s.send('POST', url, { 'Content-Type': FORM, ...headers }, new URLSearchParams(fields).toString());
-  const consent = (over = {}, headers = {}) => post('/_oauth/authorize', { ...ask(), password: PASSWORD, decision: 'allow', ...over }, { Origin: s.origin, ...headers });
+  const consent = (over = {}, headers = {}) => post('/_oauth/authorize', { ...ask(app), password: PASSWORD, decision: 'allow', ...over }, { Origin: s.origin, ...headers });
   const codeOf = (r) => new URL(r.headers.location).searchParams.get('code');
-  const redeem = (code, over = {}) => post('/_oauth/token', { grant_type: 'authorization_code', client_id: CLIENT, redirect_uri: CALLBACK, code, code_verifier: VERIFIER, ...over });
-  const refresh = (refresh_token) => post('/_oauth/token', { grant_type: 'refresh_token', client_id: CLIENT, refresh_token });
+  const redeem = (code, over = {}) => post('/_oauth/token', { grant_type: 'authorization_code', ...app, ...secret, code, code_verifier: VERIFIER, ...over });
+  const refresh = (refresh_token, over = {}) => post('/_oauth/token', { grant_type: 'refresh_token', client_id: app.client_id, ...secret, refresh_token, ...over });
   const connect = async () => JSON.parse((await redeem(codeOf(await consent()))).body);
   const rpc = (token, method, params, headers = {}) => s.send('POST', '/mcp', { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(token ? { Authorization: 'Bearer ' + token } : {}), ...headers }, JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }));
   const works = async (token) => (await rpc(token, 'tools/list')).code;
@@ -324,6 +327,119 @@ test('授权：只认 Claude 的身份和回调，密码要对，要从自己的
   assert.equal((await s.send('POST', '/_login', s.json, JSON.stringify({ password: PASSWORD }))).code, 429, '和登录页合起来算');
 });
 
+test('Antigravity：也只认它自己那一对；授权页写清是谁；几个应用的码和续期票不能混用', async (t) => {
+  const s = await start(t, { VIBE_LEARNING_PASSWORD_HASH: HASH });
+  const c = claude(s);
+  const a = claude(s, ANTIGRAVITY);
+  const open = (over) => s.send('GET', '/_oauth/authorize?' + new URLSearchParams(ask(over)));
+  for (const over of [{ client_id: ANTIGRAVITY.client_id }, { redirect_uri: ANTIGRAVITY.redirect_uri }, { ...ANTIGRAVITY, redirect_uri: 'https://antigravity.google.com/oauth/callback' }, { ...ANTIGRAVITY, redirect_uri: ANTIGRAVITY.redirect_uri + '/' }]) {
+    const r = await open(over);
+    assert.equal(r.code, 400, JSON.stringify(over));
+    assert.equal(r.headers.location, undefined);
+  }
+  const page = (await open(ANTIGRAVITY)).body;
+  assert.match(page, /让 Antigravity 读你的学习记录[\s\S]*<b>antigravity\.google<\/b>[\s\S]*别发给任何人/);
+  assert.doesNotMatch(page, /claude/i);
+  assert.doesNotMatch((await open()).body, /antigravity/i);
+
+  const go = await a.consent();
+  assert.ok(go.headers.location.startsWith(ANTIGRAVITY.redirect_uri + '?'));
+  assert.equal((await c.redeem(a.codeOf(go))).code, 400, 'Claude 拿 Antigravity 的码');
+  assert.equal((await a.redeem(c.codeOf(await c.consent()), { redirect_uri: CALLBACK })).code, 400, 'Antigravity 拿 Claude 的码');
+  const [x, y] = [await a.connect(), await c.connect()];
+  assert.equal(await a.works(x.access_token), 200);
+  assert.equal((await c.refresh(x.refresh_token)).code, 400);
+  assert.equal((await a.refresh(y.refresh_token)).code, 400);
+  assert.equal((await a.refresh(x.refresh_token)).code, 200, '别人拿错过，不影响自己续');
+  const list = (await s.send('GET', '/_connections/', { Cookie: await login(s) })).body;
+  assert.match(list, /<b>Antigravity<\/b>/);
+  assert.match(list, /<b>Claude<\/b>/);
+});
+
+test('升级以前连好的 Claude 不用重连：没写是谁的通行证都算 Claude 的', async (t) => {
+  const s = await start(t, { VIBE_LEARNING_PASSWORD_HASH: HASH });
+  const c = claude(s);
+  const old = await c.connect();
+  const file = path.join(s.root, 'mcp-grants.json');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const g of saved.grants) delete g.client;
+  fs.writeFileSync(file, JSON.stringify(saved));
+  assert.equal(await c.works(old.access_token), 200);
+  assert.equal((await claude(s, ANTIGRAVITY).refresh(old.refresh_token)).code, 400);
+  const next = JSON.parse((await c.refresh(old.refresh_token)).body);
+  assert.equal(await c.works(next.access_token), 200);
+  assert.match((await s.send('GET', '/_connections/', { Cookie: await login(s) })).body, /<b>Claude<\/b>/);
+});
+
+test('Gemini：要先登记他自己账号的回调；别人的 Gemini、没有密钥的都不行；重新登记，旧的作废', async (t) => {
+  const s = await start(t, { VIBE_LEARNING_PASSWORD_HASH: HASH, VIBE_LEARNING_PUBLIC_HOST: 'learn.example.com' });
+  const origin = 'https://learn.example.com';
+  const Cookie = await login(s);
+  const file = path.join(s.root, 'mcp-gemini.json');
+  const FORM_URL = '/_connections/gemini';
+  const put = (over = {}, headers = {}) => claude(s).post(FORM_URL, { redirect: GEMINI_CALLBACK, password: PASSWORD, ...over }, { Origin: origin, Cookie, ...headers });
+  const keys = (r) => { const [client_id, client_secret] = [...r.body.matchAll(/readonly value="([^"]+)"/g)].map((m) => m[1]); return { client_id, client_secret }; };
+
+  assert.equal((await s.send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ client_id: 'vl-gemini-' + 'a'.repeat(16), redirect_uri: GEMINI_CALLBACK })))).code, 400, '还没登记');
+  assert.match((await s.send('GET', '/_connections/', { Cookie })).body, /href="\/_connections\/gemini"/);
+  assert.match((await s.send('GET', FORM_URL, { Cookie })).body, /https:\/\/learn\.example\.com\/mcp/);
+  assert.notEqual((await s.send('GET', FORM_URL)).code, 200, '没登录看不到');
+  assert.equal((await put({}, { Cookie: '' })).code, 401);
+  assert.equal((await put({}, { Origin: 'https://evil.example' })).code, 403);
+  for (const redirect of ['', 'https://evil.example/r/user_bound_custom-mcp-1', 'http://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1', 'https://oauth-redirect.googleusercontent.com.evil.example/r/user_bound_custom-mcp-1', 'https://oauth-redirect.googleusercontent.com@evil.example/r/user_bound_custom-mcp-1',
+    'https://oauth-redirect.googleusercontent.com/r/someones-cloud-project', 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-', 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-../x', GEMINI_CALLBACK + '/x', GEMINI_CALLBACK + '?x=1', GEMINI_CALLBACK + '#x', GEMINI_CALLBACK + '%2f', CALLBACK]) assert.equal((await put({ redirect })).code, 400, redirect);
+  assert.equal((await put({ password: 'wrong' })).code, 401, '登录着也要再输一次密码');
+  assert.ok(!fs.existsSync(file));
+
+  const made = await put();
+  assert.equal(made.code, 200);
+  assert.equal(made.headers['cache-control'], 'no-store');
+  const k = keys(made);
+  const g = { client_id: k.client_id, redirect_uri: GEMINI_CALLBACK };
+  assert.ok(!fs.readFileSync(file, 'utf8').includes(k.client_secret.slice(4)), '密钥只存哈希');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o077, 0);
+  assert.ok(!(await s.send('GET', FORM_URL, { Cookie })).body.includes(k.client_secret), '只显示一次');
+
+  const open = (over) => s.send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ ...g, ...over })));
+  assert.match((await open()).body, /让 Gemini 读你的学习记录[\s\S]*<b>gemini\.google\.com<\/b>/);
+  const other = await open({ redirect_uri: GEMINI_CALLBACK.replace('001-', '002-') });
+  assert.equal(other.code, 400, '别的 Google 账号');
+  assert.equal(other.headers.location, undefined);
+  assert.doesNotMatch(other.body, /type="password"/);
+  assert.equal((await open({ client_id: CLIENT })).code, 400);
+
+  const c = claude(s, g, { client_secret: k.client_secret });
+  const agree = () => c.consent({}, { Origin: origin });
+  const basic = (id, secret) => ({ Authorization: 'Basic ' + Buffer.from(id + ':' + secret).toString('base64') });
+  const bare = { grant_type: 'authorization_code', redirect_uri: GEMINI_CALLBACK, code_verifier: VERIFIER };
+  const code = c.codeOf(await agree());
+  assert.equal((await c.redeem(code, { client_secret: '' })).code, 401);
+  assert.equal((await c.redeem(code, { client_secret: k.client_secret + 'x' })).code, 401);
+  const no = await c.post('/_oauth/token', { ...bare, code }, basic(k.client_id, 'wrong'));
+  assert.equal(no.code, 401);
+  assert.match(no.headers['www-authenticate'], /^Basic /);
+  assert.equal((await c.post('/_oauth/token', { ...bare, code, client_id: CLIENT }, basic(k.client_id, k.client_secret))).code, 401, '两处写的不是同一个');
+  assert.equal((await c.post('/_oauth/token', { ...bare, code }, { Authorization: 'Basic ' + Buffer.from('%:%').toString('base64') })).code, 401);
+  const a = JSON.parse((await c.redeem(code)).body);
+  const b = JSON.parse((await c.post('/_oauth/token', { ...bare, code: c.codeOf(await agree()) }, basic(k.client_id, k.client_secret))).body);
+  for (const x of [a, b]) assert.equal(await c.works(x.access_token), 200);
+  assert.equal((await c.refresh(a.refresh_token, { client_secret: '' })).code, 401, '光有续期票不够');
+  assert.equal((await claude(s).refresh(a.refresh_token)).code, 400);
+  const again = JSON.parse((await c.refresh(a.refresh_token)).body);
+  assert.equal(again.refresh_token, a.refresh_token, 'Google 要求续期票不换');
+  assert.equal(await c.works(again.access_token), 200);
+  assert.match((await s.send('GET', '/_connections/', { Cookie })).body, /<b>Gemini<\/b>/);
+
+  const mine = await claude(s).post('/_oauth/authorize', { ...ask(), password: PASSWORD, decision: 'allow' }, { Origin: origin });
+  const cl = JSON.parse((await claude(s).redeem(c.codeOf(mine))).body);
+  const pending = c.codeOf(await agree());
+  const k2 = keys(await put());
+  assert.notEqual(k2.client_id, k.client_id);
+  assert.equal((await c.redeem(pending)).code, 401);
+  for (const x of [a, b, again]) assert.equal(await c.works(x.access_token), 401, '旧的 Gemini 连接作废');
+  assert.equal(await c.works(cl.access_token), 200, 'Claude 不受影响');
+});
+
 test('授权码：伪造的、校验串不对的不给；用第二次，前一次发的也作废', async (t) => {
   const s = await start(t, { VIBE_LEARNING_PASSWORD_HASH: HASH });
   const c = claude(s);
@@ -380,7 +496,7 @@ test('通行证：存的只有哈希；作废、改密码以后都读不到，�
   assert.notEqual(await c.works(b.access_token), 200, '关掉密码门，/mcp 也跟着关');
 });
 
-test('过期：授权码两分钟，通行证一小时，续期三十天；用过的续期票再来就整个作废', async (t) => {
+test('过期：授权码两分钟（Antigravity 要手动贴，十分钟），通行证一小时，续期三十天；用过的续期票再来就整个作废', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-guard-'));
   fs.writeFileSync(path.join(root, 'password-hash'), HASH);
   const port = await freePort();
@@ -398,6 +514,13 @@ test('过期：授权码两分钟，通行证一小时，续期三十天；用�
   const late = c.codeOf(await c.consent());
   skip += 2 * MIN + 1000;
   assert.equal((await c.redeem(late)).code, 400, '授权码过期');
+
+  const hand = claude({ send, origin: `http://127.0.0.1:${port}` }, ANTIGRAVITY);
+  const [slow, slower] = [hand.codeOf(await hand.consent()), hand.codeOf(await hand.consent())];
+  skip += 9 * MIN;
+  assert.equal((await hand.redeem(slow)).code, 200);
+  skip += 2 * MIN;
+  assert.equal((await hand.redeem(slower)).code, 400);
 
   const a = await c.connect();
   assert.equal(a.expires_in, 3600);
@@ -420,6 +543,18 @@ test('过期：授权码两分钟，通行证一小时，续期三十天；用�
   assert.equal(await c.works(x.access_token), 200, '一直在用就一直续');
   skip += 30 * DAY + MIN;
   assert.equal((await c.refresh(x.refresh_token)).code, 400, '三十天没用就失效');
+
+  const Origin = `http://127.0.0.1:${port}`;
+  const Cookie = (await send('POST', '/_login', { 'Content-Type': 'application/json', Origin }, JSON.stringify({ password: PASSWORD }))).headers['set-cookie'].split(';')[0];
+  const made = await c.post('/_connections/gemini', { redirect: GEMINI_CALLBACK, password: PASSWORD }, { Origin, Cookie });
+  const [client_id, client_secret] = [...made.body.matchAll(/readonly value="([^"]+)"/g)].map((m) => m[1]);
+  const g = claude({ send, origin: Origin }, { client_id, redirect_uri: GEMINI_CALLBACK }, { client_secret });
+  const first = await g.connect();
+  let y = first;
+  for (let i = 0; i < 3; i++) { skip += 29 * DAY; y = JSON.parse((await g.refresh(first.refresh_token)).body); }
+  assert.equal(await g.works(y.access_token), 200, 'Gemini 一直拿同一张也续得上');
+  skip += 30 * DAY + MIN;
+  assert.equal((await g.refresh(first.refresh_token)).code, 400);
 });
 
 test('/mcp 的工具只有这四个，都是只读：怎么调都不改数据、不起 AI、不带出文件和密钥', async (t) => {
