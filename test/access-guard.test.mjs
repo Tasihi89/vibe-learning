@@ -270,7 +270,7 @@ test('/mcp：没有通行证、乱写的、登录 cookie、插件口令都读不
   assert.equal(as.issuer, 'https://learn.example.com');
   assert.deepEqual(as.code_challenge_methods_supported, ['S256']);
   assert.ok(as.client_id_metadata_document_supported && as.token_endpoint_auth_methods_supported.includes('none') && as.scopes_supported.includes('offline_access'));
-  assert.equal(as.registration_endpoint, undefined, '不开放注册');
+  assert.equal(as.registration_endpoint, 'https://learn.example.com/_oauth/register', 'Gemini 要自己来注册');
 });
 
 test('通行证只能用在 /mcp：别的页面和接口都不认', async (t) => {
@@ -662,4 +662,78 @@ test('Antigravity 的 agent 只有这几个工具', async (t) => {
   assert.deepEqual(result.tools.map((x) => [x.name, x._meta.ui.visibility.join('+')]), [
     ['open', 'model+app'], ['submit_answer', 'model'], ['server_url', 'app'], ['next_request', 'app'], ['fail_request', 'app'],
   ]);
+});
+
+test('Gemini 自己来注册：只收 Google 的回调，注册了也还要输密码同意', async (t) => {
+  const s = await start(t, { VIBE_LEARNING_PASSWORD_HASH: HASH, VIBE_LEARNING_PUBLIC_HOST: 'learn.example.com' });
+  const origin = 'https://learn.example.com';
+  const sfx = 'user_bound_custom-mcp-1ee468fae46d1c758dbe8793';
+  const six = ['', '-sandbox', '-test'].flatMap((h) => ['r', 'a'].map((d) => `https://oauth-redirect${h}.googleusercontent.com/${d}/${sfx}`));
+  const reg = (body, headers = {}) => s.send('POST', '/_oauth/register', { 'Content-Type': 'application/json', ...headers }, typeof body === 'string' ? body : JSON.stringify(body));
+  for (const redirect_uris of [[], [CALLBACK], [...six, 'https://evil.example/cb'], ['https://oauth-redirect.googleusercontent.com/r/someones-cloud-project'], [six[0] + '/x'], [six[0] + '?x=1'], 'x', [1]]) {
+    assert.equal((await reg({ redirect_uris, token_endpoint_auth_method: 'client_secret_post' })).code, 400, JSON.stringify(redirect_uris));
+  }
+  assert.equal((await reg('not json')).code, 400);
+  assert.equal((await reg({ redirect_uris: six, token_endpoint_auth_method: 'private_key_jwt' })).code, 400);
+  assert.equal((await reg({ redirect_uris: six, grant_types: ['client_credentials'] })).code, 400);
+  assert.equal((await s.send('GET', '/_oauth/register')).code, 405);
+
+  const r = await reg({ client_name: 'Google', redirect_uris: six, token_endpoint_auth_method: 'client_secret_post', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] });
+  assert.equal(r.code, 201);
+  const k = JSON.parse(r.body);
+  assert.match(k.client_id, /^vl-dcr-/);
+  assert.ok(k.client_secret);
+  const file = path.join(s.root, 'mcp-clients.json');
+  assert.ok(!fs.readFileSync(file, 'utf8').includes(k.client_secret.slice(4)), '密钥只存哈希');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o077, 0);
+
+  const g = { client_id: k.client_id, redirect_uri: six[0] };
+  const open = (over) => s.send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ ...g, ...over })));
+  const page = (await open()).body;
+  assert.match(page, /让 Gemini 读你的学习记录[\s\S]*type="password"/);
+  assert.match(page, /认不出它属于哪个 Google 账号/);
+  assert.doesNotMatch(page, /你登记过的那个 Google 账号/, '自己注册来的不能说成他登记过的');
+  for (const redirect_uri of [six[0].replace('8793', '8794'), CALLBACK, 'https://evil.example/cb']) {
+    const x = await open({ redirect_uri });
+    assert.equal(x.code, 400, redirect_uri);
+    assert.equal(x.headers.location, undefined);
+  }
+  const c = claude(s, g, { client_secret: k.client_secret });
+  assert.equal((await c.consent({ password: 'wrong' }, { Origin: origin })).code, 401, '注册了也要密码');
+  const ok = await c.consent({}, { Origin: origin });
+  assert.ok(ok.headers.location.startsWith(six[0] + '?'), '回到它这次用的那个回调');
+  const code = c.codeOf(ok);
+  assert.equal((await c.redeem(code, { client_secret: 'wrong' })).code, 401);
+  const tk = JSON.parse((await c.redeem(code)).body);
+  assert.equal(await c.works(tk.access_token), 200);
+  const again = JSON.parse((await c.refresh(tk.refresh_token)).body);
+  assert.equal(await c.works(again.access_token), 200);
+
+  const pub = JSON.parse((await reg({ redirect_uris: [six[0]], token_endpoint_auth_method: 'none' })).body);
+  assert.equal(pub.client_secret, undefined);
+  const pc = claude(s, { client_id: pub.client_id, redirect_uri: six[0] });
+  const pt = JSON.parse((await pc.redeem(pc.codeOf(await pc.consent({}, { Origin: origin })))).body);
+  assert.equal(JSON.parse((await pc.refresh(pt.refresh_token)).body).refresh_token, pt.refresh_token, '没有密钥的 Gemini 也交回同一张续期票');
+
+  // 刷注册：一分钟最多 10 个，文件最多留 20 个，换到过通行证的那个留着
+  let limited = false;
+  for (let i = 0; i < 12; i++) if ((await reg({ redirect_uris: [six[0]] })).code === 429) limited = true;
+  assert.ok(limited, '一分钟里注册太多要慢下来');
+  const kept = JSON.parse(fs.readFileSync(file, 'utf8')).clients.map((x) => x.id);
+  assert.ok(kept.length <= 20 && kept.includes(k.client_id));
+});
+
+test('同时来一批注册也只收 10 个，挤不掉刚注册的那个', async (t) => {
+  const s = await start(t, { VIBE_LEARNING_PASSWORD_HASH: HASH, VIBE_LEARNING_PUBLIC_HOST: 'learn.example.com' });
+  const redirect_uri = 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1ee468fae46d1c758dbe8793';
+  const body = JSON.stringify({ redirect_uris: [redirect_uri], token_endpoint_auth_method: 'client_secret_post' });
+  const first = JSON.parse((await s.send('POST', '/_oauth/register', { 'Content-Type': 'application/json' }, body)).body);
+  const codes = await Promise.all(Array.from({ length: 40 }, () => new Promise((resolve, reject) => {
+    const r = http.request({ host: '127.0.0.1', port: s.port, method: 'POST', path: '/_oauth/register', headers: { Host: `127.0.0.1:${s.port}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+    r.on('error', reject);
+    r.write(body.slice(0, 5));
+    setTimeout(() => r.end(body.slice(5)), 500);
+  })));
+  assert.equal(codes.filter((c) => c === 201).length, 9);
+  assert.equal((await s.send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ client_id: first.client_id, redirect_uri })))).code, 200);
 });

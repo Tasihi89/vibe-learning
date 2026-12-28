@@ -113,7 +113,7 @@ Antigravity IDE 本身不能被别的程序调用，这种用法要装官方命�
 
 - **Claude**：添加自定义连接器，填这个地址；要选身份时选 Claude 自己公布的那个（CIMD）。
 - **Antigravity**：在 Add custom MCP server 里填这个地址，认证留在 Automatic；或者在 `mcp_config.json` 的 `mcpServers` 里加 `"vibe-learning-remote": { "serverUrl": "https://learn.example.com/mcp" }`。同意以后把页面上的授权码贴回 Antigravity。这和上面的本机插件是两回事，可以都装。
-- **Gemini**：在网页版的 Settings → Connected Apps 里添加 custom app，填这个地址，展开 Advanced features 复制回调地址；打开站点的 `/_connections/gemini`，贴上回调地址、输密码，把生成的 Client ID 和密钥填回 Gemini。哪些账号和地区能用以 [Google 的说明](https://support.google.com/gemini/answer/17209137)为准。
+- **Gemini**：在网页版的 Settings → Connected Apps 里添加 custom app，填这个地址点 Next，跳到站点的授权页输密码同意就行（Gemini 会自己注册）。自动注册不行时，也可以展开 Advanced features 复制回调地址，在站点的 `/_connections/gemini` 手动登记，把生成的 Client ID 和密钥填回去。哪些账号和地区能用以 [Google 的说明](https://support.google.com/gemini/answer/17209137)为准。
 
 ## 想用 Codex 或别的 AI
 
