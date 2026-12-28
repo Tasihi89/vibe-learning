@@ -2293,7 +2293,7 @@ async function profilePage() {
 async function profileView() {
   return (await getProfileSnapshot()).data;
 }
-// 给 Claude 读的口子：通行证 access.mjs 已经验过，这里递进去的都是只读的
+// 给 Claude、Antigravity、Gemini 读的口子：通行证 access.mjs 已经验过，这里递进去的都是只读的
 const mcpRead = createMcpRead({
   root: ROOT,
   version: JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')).version,
