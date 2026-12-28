@@ -689,7 +689,10 @@ test('Gemini 自己来注册：只收 Google 的回调，注册了也还要输�
 
   const g = { client_id: k.client_id, redirect_uri: six[0] };
   const open = (over) => s.send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ ...g, ...over })));
-  assert.match((await open()).body, /让 Gemini 读你的学习记录[\s\S]*type="password"/);
+  const page = (await open()).body;
+  assert.match(page, /让 Gemini 读你的学习记录[\s\S]*type="password"/);
+  assert.match(page, /认不出它属于哪个 Google 账号/);
+  assert.doesNotMatch(page, /你登记过的那个 Google 账号/, '自己注册来的不能说成他登记过的');
   for (const redirect_uri of [six[0].replace('8793', '8794'), CALLBACK, 'https://evil.example/cb']) {
     const x = await open({ redirect_uri });
     assert.equal(x.code, 400, redirect_uri);
@@ -708,6 +711,9 @@ test('Gemini 自己来注册：只收 Google 的回调，注册了也还要输�
 
   const pub = JSON.parse((await reg({ redirect_uris: [six[0]], token_endpoint_auth_method: 'none' })).body);
   assert.equal(pub.client_secret, undefined);
+  const pc = claude(s, { client_id: pub.client_id, redirect_uri: six[0] });
+  const pt = JSON.parse((await pc.redeem(pc.codeOf(await pc.consent({}, { Origin: origin })))).body);
+  assert.equal(JSON.parse((await pc.refresh(pt.refresh_token)).body).refresh_token, pt.refresh_token, '没有密钥的 Gemini 也交回同一张续期票');
 
   // 刷注册：一分钟最多 10 个，文件最多留 20 个，换到过通行证的那个留着
   let limited = false;
@@ -715,4 +721,19 @@ test('Gemini 自己来注册：只收 Google 的回调，注册了也还要输�
   assert.ok(limited, '一分钟里注册太多要慢下来');
   const kept = JSON.parse(fs.readFileSync(file, 'utf8')).clients.map((x) => x.id);
   assert.ok(kept.length <= 20 && kept.includes(k.client_id));
+});
+
+test('同时来一批注册也只收 10 个，挤不掉刚注册的那个', async (t) => {
+  const s = await start(t, { VIBE_LEARNING_PASSWORD_HASH: HASH, VIBE_LEARNING_PUBLIC_HOST: 'learn.example.com' });
+  const redirect_uri = 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1ee468fae46d1c758dbe8793';
+  const body = JSON.stringify({ redirect_uris: [redirect_uri], token_endpoint_auth_method: 'client_secret_post' });
+  const first = JSON.parse((await s.send('POST', '/_oauth/register', { 'Content-Type': 'application/json' }, body)).body);
+  const codes = await Promise.all(Array.from({ length: 40 }, () => new Promise((resolve, reject) => {
+    const r = http.request({ host: '127.0.0.1', port: s.port, method: 'POST', path: '/_oauth/register', headers: { Host: `127.0.0.1:${s.port}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+    r.on('error', reject);
+    r.write(body.slice(0, 5));
+    setTimeout(() => r.end(body.slice(5)), 500);
+  })));
+  assert.equal(codes.filter((c) => c === 201).length, 9);
+  assert.equal((await s.send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ client_id: first.client_id, redirect_uri })))).code, 200);
 });

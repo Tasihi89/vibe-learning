@@ -14,11 +14,12 @@ export const HOST = '127.0.0.1';
 export const UPLOAD_NAME = /^up-[0-9a-f]{24}\.(png|jpg|webp|gif|pdf|docx|xlsx|pptx|doc|xls|ppt|zip|tar\.gz|tgz|7z|txt|md|csv|json|py|ipynb|js|ts|java|c|cpp|h|go|rs|sh|tex)$/;
 
 const LOGIN_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
-// 能来要授权的应用。Claude 和 Antigravity 的身份、回调是它们自己公布的，写死；Gemini 的回调每个账号不同，由他在 /_connections/gemini 登记。
-// 不开放注册，也不按请求里的地址去取别的文件
+// 能来要授权的应用。Claude 和 Antigravity 的身份、回调是它们自己公布的，写死；Gemini 的回调每个账号不同，由它自己来注册，或者由他在 /_connections/gemini 登记。
+// 注册只收 Google 的回调，也不按请求里的地址去取别的文件
 const CLAUDE = { name: 'Claude', host: 'claude.ai', id: 'https://claude.ai/oauth/mcp-oauth-client-metadata', redirect: 'https://claude.ai/api/mcp/auth_callback', codeMs: 2 * 60 * 1000 };
 const ANTIGRAVITY = { name: 'Antigravity', host: 'antigravity.google', id: 'https://antigravity.google/oauth/client-metadata.json', redirect: 'https://antigravity.google/oauth-callback', codeMs: 10 * 60 * 1000, note: '同意以后会显示一段授权码，只贴回你自己的 Antigravity，别发给任何人。' };
-const GEMINI = { name: 'Gemini', host: 'gemini.google.com', codeMs: 2 * 60 * 1000, note: '只会连到你登记过的那个 Google 账号。' };
+const GEMINI = { name: 'Gemini', host: 'gemini.google.com', codeMs: 2 * 60 * 1000, keepRefresh: true, note: '只会连到你登记过的那个 Google 账号。' };
+const DCR_NOTE = '这个 Gemini 是自己来注册的，站点认不出它属于哪个 Google 账号，别人的 Gemini 也能走到这一页。';
 const GEMINI_CALLBACK = /^https:\/\/oauth-redirect\.googleusercontent\.com\/r\/user_bound_custom-mcp-[A-Za-z0-9_-][A-Za-z0-9._~-]{0,299}$/;
 // Gemini 自己来注册（RFC 7591）时只收 Google 的这六种回调：三个主机 × /r/、/a/，后缀是他那个账号的
 const GOOGLE_CALLBACK = /^https:\/\/oauth-redirect(?:-sandbox|-test)?\.googleusercontent\.com\/[ra]\/user_bound_custom-mcp-[A-Za-z0-9_-][A-Za-z0-9._~-]{0,299}$/;
@@ -394,7 +395,7 @@ function createRegistered(file, inUse) {
   const get = (id) => {
     if (!/^vl-dcr-[A-Za-z0-9_-]{16}$/.test(id || '')) return null;
     const c = read().find((x) => x.id === id);
-    return c && Array.isArray(c.redirects) && c.redirects.every((r) => GOOGLE_CALLBACK.test(r)) ? { ...GEMINI, id: c.id, redirects: c.redirects, ...(c.secret ? { secret: c.secret } : {}) } : null;
+    return c && Array.isArray(c.redirects) && c.redirects.every((r) => GOOGLE_CALLBACK.test(r)) ? { ...GEMINI, note: DCR_NOTE, id: c.id, redirects: c.redirects, ...(c.secret ? { secret: c.secret } : {}) } : null;
   };
   const register = (redirects, confidential) => {
     const id = 'vl-dcr-' + crypto.randomBytes(12).toString('base64url');
@@ -526,7 +527,7 @@ export function createAccess({ root, port, here, json, agentKind }) {
     const to = only(p, 'redirect_uri');
     if (!app || !redirectsOf(app).includes(to)) {
       const other = only(p, 'redirect_uri');
-      const why = app?.secret && GEMINI_CALLBACK.test(other)
+      const why = app?.secret && !app.redirects && GEMINI_CALLBACK.test(other)
         ? `<p>Gemini 这次的回调地址和你登记的不一样：</p><p><code>${escHtml(other)}</code></p><p>确定是你自己刚点的连接，就用它<a href="/_connections/gemini">重新登记</a>。</p>`
         : '<p>能连这个站点的只有 Claude、Antigravity 和 Gemini。请回到那边重新点一次连接。</p>';
       return gatePage(here, res, 400, `<main class="box"><h1>这个连接请求不对</h1>${why}</main>`, CARD_CSS);
@@ -577,7 +578,7 @@ export function createAccess({ root, port, here, json, agentKind }) {
     const send = (t) => json(res, 200, { ...t, token_type: 'Bearer', expires_in: ACCESS_MS / 1000, scope: 'read' });
     const type = only(p, 'grant_type');
     if (type === 'refresh_token') {
-      const t = grants.refresh(only(p, 'refresh_token'), mark, app.id, Boolean(app.secret));
+      const t = grants.refresh(only(p, 'refresh_token'), mark, app.id, Boolean(app.keepRefresh));
       return t ? send(t) : json(res, 400, { error: 'invalid_grant' });
     }
     if (type !== 'authorization_code') return json(res, 400, { error: 'unsupported_grant_type' });
@@ -595,11 +596,12 @@ export function createAccess({ root, port, here, json, agentKind }) {
   // 应用自己来注册（Gemini 只走这条）。只收 Google 的回调，一分钟最多 10 个
   async function register(req, res) {
     if (req.method !== 'POST') return json(res, 405, { error: 'method' });
+    let m;
+    try { m = JSON.parse((await readRaw(req, 16384)) || ''); } catch { m = null; }
+    // 收完正文再数：先数的话，一批同时发来的请求都能过
     const now = Date.now();
     dcrWindow = dcrWindow.filter((t) => now - t < 60000);
     if (dcrWindow.length >= 10) return json(res, 429, { error: 'slow_down' });
-    let m;
-    try { m = JSON.parse((await readRaw(req, 16384)) || ''); } catch { m = null; }
     const bad = (d) => json(res, 400, { error: 'invalid_client_metadata', error_description: d });
     if (!m || typeof m !== 'object' || Array.isArray(m)) return bad('body');
     const uris = m.redirect_uris;
