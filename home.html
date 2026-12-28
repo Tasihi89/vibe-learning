@@ -69,7 +69,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .proj b, .proj p { overflow-wrap: anywhere; word-break: break-word; }
 .proj b { font-size: 15.5px; font-weight: 600; line-height: 1.4; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .proj p { margin: 0; flex: 1; color: var(--ink-2); font-size: 13.5px; line-height: 1.55; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.proj span { color: var(--ink-3); font-size: 12.5px; }
+.proj > span { color: var(--ink-3); font-size: 12.5px; }
 /* 一门课：几集收成一张卡片，底下露出后面一张卡片的边，像一叠。
    后面那张比前面窄过圆角（左右各缩 14px），前面的圆角处不会露出它的角；只放一张，两张会在角上出「耳朵」，显得乱（2026-11-08）。
    它放在卡片底下（z-index -1），所以悬停时卡片不位移（位移会把它罩进卡片里） */
@@ -96,9 +96,9 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .mlist { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr)); gap: 12px; }
 .model { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 14px 16px 12px; border: 1px solid var(--rule); border-radius: 14px; background: var(--sheet); color: inherit; text-decoration: none; transition: border-color .15s, box-shadow .15s, transform .15s; }
 .model:hover { border-color: var(--border-interactive-hover); box-shadow: var(--shadow); transform: translateY(-1px); }
-.model b, .model span { overflow-wrap: anywhere; word-break: break-word; }
+.model b, .model > span { overflow-wrap: anywhere; word-break: break-word; }
 .model b { font-size: 15px; font-weight: 600; line-height: 1.4; }
-.model span { color: var(--ink-3); font-size: 12.5px; }
+.model > span { color: var(--ink-3); font-size: 12.5px; }
 .dw { min-height: 0; }
 /* 一个项目都还没有时，输入框下面三个能点的问题（新用户不知道从哪问起）；开过一个项目就不出现 */
 .starters { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 2px 0; }
@@ -154,6 +154,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
   'use strict';
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const mathText = (s) => (window.VLMath && typeof window.VLMath.inlineMathHTML === 'function' ? window.VLMath.inlineMathHTML(s) : esc(s));
   let data = { topics: [], models: [], page: 0 };
   try { data = JSON.parse($('home-data').textContent); } catch { /* 直接双击打开的文件，没有数据 */ }
 
@@ -230,7 +231,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     return (d.getFullYear() === new Date().getFullYear() ? '' : d.getFullYear() + ' 年 ') + (d.getMonth() + 1) + ' 月 ' + d.getDate() + ' 日';
   }
   // 一个项目一张卡片，右下角能删（课程那张叠起来的卡片不能删）
-  const card = (t) => '<div class="pw"><a class="proj" href="/' + encodeURIComponent(t.slug) + '/"><b>' + esc(t.title) + '</b><p>' + esc(t.last || t.scope) + '</p><span>' +
+  const card = (t) => '<div class="pw"><a class="proj" href="/' + encodeURIComponent(t.slug) + '/"><b>' + mathText(t.title) + '</b><p>' + mathText(t.last || t.scope) + '</p><span>' +
     [t.count ? t.count + ' 个问题' : '', t.preparing ? '正在准备' : '', ago(t.at)].filter(Boolean).join(' · ') + '</span></a>' +
     '<button type="button" class="pdel' + (delArm === t.slug ? ' arm' : '') + '" data-del="' + esc(t.slug) + '"' + (deleting.has(t.slug) ? ' disabled' : '') + '>' + delLabel(t.slug) + '</button></div>';
   // 删除要点两下：第一下变成「确定删除」，再点才删；点到别处、过 5 秒就恢复。按项目记着，每隔几秒重画列表也还在
@@ -312,7 +313,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
       if (!it.group) return card(it);
       const ls = it.lessons;
       const n = asked(ls);
-      return '<a class="proj stack" href="' + courseUrl(it.group) + '"><b>' + esc(it.group.name) + '</b><p>' + esc(it.group.teacher) + '</p><span>' +
+      return '<a class="proj stack" href="' + courseUrl(it.group) + '"><b>' + mathText(it.group.name) + '</b><p>' + mathText(it.group.teacher) + '</p><span>' +
         [ls.length + ' 集', n ? n + ' 个问题' : '', ago(ls[0].at)].filter(Boolean).join(' · ') + '</span></a>';
     }).join('');
     setListHtml(nextHtml);
@@ -328,7 +329,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     $('models').hidden = true;
     $('course-head').hidden = false;
     const nextHeadHtml = '<a class="back" href="/"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>我的学习</a>' +
-      '<h1>' + esc(c.name) + '</h1><p>' + [c.teacher, ls.length ? ls.length + ' 集' : '', hours(ls)].filter(Boolean).map(esc).join(' · ') + '</p>';
+      '<h1>' + mathText(c.name) + '</h1><p>' + [c.teacher, ls.length ? ls.length + ' 集' : '', hours(ls)].filter(Boolean).map(mathText).join(' · ') + '</p>';
     if (nextHeadHtml !== lastCourseHeadHtml) {
       lastCourseHeadHtml = nextHeadHtml;
       const head = $('course-head');
@@ -337,7 +338,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     }
     $('projects').hidden = false;
     $('projects').querySelector('.list-head').hidden = true;
-    const nextHtml = ls.length ? ls.map((t) => '<a class="proj" href="/' + encodeURIComponent(t.slug) + '/"><small>' + esc(['第 ' + t.course.no + ' 集', t.course.duration.replace(/:\d\d$/, '')].filter(Boolean).join(' · ')) + '</small><b>' + esc(t.title.replace(/^[A-Za-z]+\d+\s+/, '')) + '</b><p>' + esc(t.scope) + '</p><span>' +
+    const nextHtml = ls.length ? ls.map((t) => '<a class="proj" href="/' + encodeURIComponent(t.slug) + '/"><small>' + esc(['第 ' + t.course.no + ' 集', t.course.duration.replace(/:\d\d$/, '')].filter(Boolean).join(' · ')) + '</small><b>' + mathText(t.title.replace(/^[A-Za-z]+\d+\s+/, '')) + '</b><p>' + mathText(t.scope) + '</p><span>' +
       [t.count ? t.count + ' 个问题' : '', ago(t.at)].filter(Boolean).join(' · ') + '</span></a>').join('') : '<p class="status">这门课还没有内容。</p>';
     setListHtml(nextHtml);
   }
@@ -401,7 +402,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     modelSig = sig;
     $('models').hidden = !ms.length;
     $('mlist').innerHTML = ms.map((m) => '<a class="model" href="/' + encodeURIComponent(m.slug) + '/#t=' + encodeURIComponent(m.thread) + '&q=' + encodeURIComponent(m.qa) + '&i=' + m.i + '" title="' + esc(m.alt) + '">' +
-      '<div class="dw">' + drawing(m.svg) + '</div><b>' + esc(m.title || '思维模型') + '</b><span>' + [esc(m.project), ago(m.at)].filter(Boolean).join(' · ') + '</span></a>').join('');
+      '<div class="dw">' + drawing(m.svg) + '</div><b>' + mathText(m.title || '思维模型') + '</b><span>' + [mathText(m.project), ago(m.at)].filter(Boolean).join(' · ') + '</span></a>').join('');
     fixIds($('mlist'), ms);
   }
   if (!data.course) renderModels();

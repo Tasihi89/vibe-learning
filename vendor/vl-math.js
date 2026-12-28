@@ -717,6 +717,58 @@
     });
   }
 
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    })[c]);
+  }
+
+  function resolveKatex(opts) {
+    if (opts && opts.katex && typeof opts.katex.renderToString === 'function') return opts.katex;
+    if (typeof window !== 'undefined' && window && window.katex && typeof window.katex.renderToString === 'function') return window.katex;
+    if (typeof globalThis !== 'undefined' && globalThis && globalThis.katex && typeof globalThis.katex.renderToString === 'function') return globalThis.katex;
+    return null;
+  }
+
+  // 安全渲染行内 KaTeX 公式：所有非公式文本严格 HTML 转义，统一强制 displayMode: false；
+  // 缺少 KaTeX 时回退为转义纯文本，单个公式解析失败时降级为 <code class="math-fallback">。
+  function inlineMathHTML(text, opts) {
+    const raw = String(text == null ? '' : text);
+    if (!raw) return '';
+    const katex = resolveKatex(opts);
+    if (!katex) return escHtml(raw);
+    const tokens = scanMath(raw, { preserveCode: Boolean(opts && opts.preserveCode) });
+    if (!tokens.some((tk) => tk.type === 'math')) return escHtml(raw);
+    let out = '';
+    for (let i = 0; i < tokens.length; i++) {
+      const tk = tokens[i];
+      if (tk.type !== 'math') {
+        out += escHtml(tk.raw);
+        continue;
+      }
+      const src = texFix(tk.tex).trim();
+      if (!src) {
+        out += '<code class="math-fallback">' + escHtml(tk.raw) + '</code>';
+        continue;
+      }
+      try {
+        out += katex.renderToString(src, {
+          throwOnError: true,
+          displayMode: false,
+          output: 'html',
+          strict: 'ignore',
+        });
+      } catch {
+        out += '<code class="math-fallback">' + escHtml(src || tk.raw) + '</code>';
+      }
+    }
+    return out;
+  }
+
   return {
     LATEX_BFNRT_COMMANDS,
     LATEX_BFNRT_RE,
@@ -730,5 +782,6 @@
     isMixedOrMultiMath,
     hasUnclosedMathDelim,
     protectSvgMathLt,
+    inlineMathHTML,
   };
 });
