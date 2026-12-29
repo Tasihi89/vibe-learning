@@ -409,10 +409,34 @@ export const MEASURE_DARK_CONTRAST = `(() => {
     if (isDark) {
       const svgArea = svgRect.width * svgRect.height;
       if (svgArea > 0) {
+        const shapeLabels = { rect: '矩形', path: '路径', polygon: '多边形' };
         for (const sh of shapes) {
-          if (sh.tag !== 'rect') continue;
-          const shArea = sh.rect.width * sh.rect.height;
-          if (shArea / svgArea < 0.25) continue;
+          if (sh.tag !== 'rect' && sh.tag !== 'path' && sh.tag !== 'polygon') continue;
+          const bboxArea = sh.rect.width * sh.rect.height;
+          if (bboxArea / svgArea < 0.25) continue;
+          let effArea = bboxArea;
+          if ((sh.tag === 'path' || sh.tag === 'polygon') && typeof sh.el.isPointInFill === 'function' && typeof DOMPoint === 'function') {
+            try {
+              const ctm = sh.el.getScreenCTM && sh.el.getScreenCTM();
+              if (ctm) {
+                const inv = ctm.inverse();
+                const gridN = 8;
+                let hits = 0;
+                const total = gridN * gridN;
+                for (let gy = 0; gy < gridN; gy++) {
+                  const sy = sh.rect.top + ((gy + 0.5) / gridN) * sh.rect.height;
+                  for (let gx = 0; gx < gridN; gx++) {
+                    const sx = sh.rect.left + ((gx + 0.5) / gridN) * sh.rect.width;
+                    const pt = new DOMPoint(sx, sy).matrixTransform(inv);
+                    if (sh.el.isPointInFill(pt)) hits++;
+                  }
+                }
+                effArea = bboxArea * (hits / total);
+              }
+            } catch { /* fallback to bbox */ }
+          }
+          const areaRatio = effArea / svgArea;
+          if (areaRatio < 0.25) continue;
           let maxLum = 0;
           let worstColor = null;
           for (const c of sh.colors) {
@@ -423,9 +447,10 @@ export const MEASURE_DARK_CONTRAST = `(() => {
             if (l > maxLum) { maxLum = l; worstColor = eff; }
           }
           if (worstColor && maxLum > 0.6) {
+            const label = shapeLabels[sh.tag] || '图形';
             issues.push({
               kind: 'svg-canvas-bg',
-              text: '暗色模式大面积白底矩形（' + Math.min(100, Math.round((shArea / svgArea) * 100)) + '%）',
+              text: '暗色模式大面积白底' + label + '（' + Math.min(100, Math.round(areaRatio * 100)) + '%）',
               fg: fmtRgb(worstColor),
               bg: fmtRgb(sheetRgb),
               ratio: Number(wcagContrast(worstColor, sheetRgb).toFixed(2)),
@@ -511,17 +536,30 @@ export const MEASURE_DARK_CONTRAST = `(() => {
         if (!hasDirect) continue;
       }
       const cs = getComputedStyle(el);
-      if (!cs.fill || cs.fill === 'none') continue;
-      const fg = parseCssRgba(cs.fill);
-      if (!fg || fg.a <= 0) continue;
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) continue;
+      const elScale = ctmScale(el.getScreenCTM && el.getScreenCTM()) || baseScale;
+      const fontPx = (parseFloat(cs.fontSize) || 14) * elScale;
+      const required = isLargeText(fontPx, cs.fontWeight) ? 3.0 : 4.5;
       const effOp = effectiveOpacity(el, svg);
       const fillOp = parseFloat(cs.fillOpacity);
       const fgAlpha = effOp * (Number.isFinite(fillOp) ? Math.min(1, Math.max(0, fillOp)) : 1);
-      if (fgAlpha <= 0) continue;
-      const elScale = ctmScale(el.getScreenCTM && el.getScreenCTM()) || baseScale;
-      const fontPx = (parseFloat(cs.fontSize) || 14) * elScale;
+      const fillNone = !cs.fill || cs.fill === 'none';
+      const fg = fillNone ? null : parseCssRgba(cs.fill);
+      if (fillNone || (fg && fg.a <= 0) || fgAlpha <= 0) {
+        const bgs = sampleBackgrounds(el, rect);
+        checked++;
+        issues.push({
+          kind: 'svg-text',
+          text: String(txt || '').replace(/\\s+/g, ' ').trim().slice(0, 40),
+          fg: fillNone ? 'none' : (fg ? fmtRgb(fg) : String(cs.fill)),
+          bg: fmtRgb(bgs[0] || baseBg),
+          ratio: 0,
+          required,
+        });
+        continue;
+      }
+      if (!fg) continue;
       const bgs = sampleBackgrounds(el, rect);
       evalContrast('svg-text', txt, fg, fgAlpha, bgs, fontPx, cs.fontWeight);
     }
