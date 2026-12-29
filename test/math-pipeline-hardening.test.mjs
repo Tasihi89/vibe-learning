@@ -22,6 +22,7 @@ import {
   isMixedOrMultiMath,
   protectSvgMathLt,
   validateAnswer,
+  validateBlocks,
   validateBlockMath,
   validateSvgMath,
   summarizeTelemetry,
@@ -243,6 +244,42 @@ test('scanMath handles adjacent $a$$b$, escaped \\$, currency $100, shell vars, 
   assert.equal(isMixedOrMultiMath('$x$, $y$'), true);
   assert.equal(isMixedOrMultiMath('权重 $w_i$'), true);
   assert.equal(isMixedOrMultiMath('$w_i$'), false);
+
+  // 美元金额 + 中文 + 行内公式：中文守卫阻止吞并正文，仅识别 $x$，并保留 text token 原始偏移
+  const cjkCurrency = scanMath('成本$100，利润$x$');
+  assert.equal(cjkCurrency.length, 2);
+  assert.deepEqual(cjkCurrency[0], { type: 'text', raw: '成本$100，利润', start: 0, end: 9 });
+  assert.equal(cjkCurrency[1].type, 'math');
+  assert.equal(cjkCurrency[1].tex, 'x');
+  assert.equal(cjkCurrency[1].start, 9);
+  assert.equal(cjkCurrency[1].end, 12);
+
+  // 保留 text token 中 \$ 的原始 raw 与偏移以兼容 protectSvgMathLt / marked.parse
+  const escRaw = '价格 \\$100，利润 $x$';
+  const escTokens = scanMath(escRaw);
+  assert.equal(escTokens.map((tk) => tk.raw).join(''), escRaw);
+  assert.equal(escTokens[0].type, 'text');
+  assert.equal(escTokens[0].raw, '价格 \\$100，利润 ');
+  assert.equal(escTokens[0].start, 0);
+  assert.equal(escTokens[0].end, 12);
+
+  // fixEscapes -> JSON.parse -> scanMath 在货币 + 中文 + 公式下完全一致
+  const fixedJson = fixEscapes('{"md":"成本$100，利润$\\theta$"}');
+  const parsed = JSON.parse(fixedJson);
+  assert.equal(parsed.md, '成本$100，利润$\\theta$');
+  const parsedTokens = scanMath(parsed.md);
+  const parsedMath = parsedTokens.filter((tk) => tk.type === 'math');
+  assert.equal(parsedMath.length, 1);
+  assert.equal(parsedMath[0].tex, '\\theta');
+});
+
+test('validateBlocks 放行美元金额 + 百分比 + 中文 + 行内公式，不触发 gates.math_syntax 误报', () => {
+  const res = validateBlocks([
+    { t: 'text', md: '成本$100，折扣20%后$x$' },
+    GOOD_VIEW,
+  ]);
+  assert.equal(res.ok, true, `Expected currency + % + inline math to pass, got: ${res.errors.join('; ')}`);
+  assert.equal(res.gates.math_syntax, true);
 });
 
 // ============================================================================
@@ -556,7 +593,7 @@ test('Headless Chrome E2E: renders all hardened math scenarios with zero .katex-
       {
         t: 'text',
         md: [
-          '相邻公式：$a$$b$；转义美元：价格 \\$5 且 $x = 5$；货币：从 $100 到 $200 且 $y = 2$；Shell 变量：$PATH:$HOME 与 $a,$b。',
+          '相邻公式：$a$$b$；转义美元：价格 \\$5 且 $x = 5$；货币：从 $100 到 $200 且 $y = 2$；中文货币混排：成本$100，折扣20%后$x$；Shell 变量：$PATH:$HOME 与 $a,$b。',
           '',
           '$$\n\\begin{align}\n\ta &= b + 1 \\\\\n\tc &= d + 2\n\\end{align}\n$$',
           '',
@@ -646,7 +683,22 @@ test('Headless Chrome E2E: renders all hardened math scenarios with zero .katex-
           fmParts,
           svgFos,
           hasCurrency: bodyText.includes('$100') && bodyText.includes('$200'),
+          hasCjkPercentCurrency: bodyText.includes('成本$100，折扣20%后'),
           hasShellVars: bodyText.includes('$PATH:$HOME') && bodyText.includes('$a,$b'),
+          inlineSvgParity: (() => {
+            const sample = ${JSON.stringify('价格 \\$100，代码 `$x$`，对齐 $$\\begin{align}a &= 1\\\\ b &= 2\\end{align}$$')};
+            const a = window.VLMath.inlineMathHTML(sample);
+            const b = window.VLSvg.inlineMathHTML(sample);
+            const plain = window.VLSvg.inlineMathHTML('勾股 $$a^2 + b^2 = c^2$$');
+            const expectedPrefix = ${JSON.stringify('价格 $100，代码 `$x$`，对齐 ')};
+            return {
+              aHasDollar: a.includes(expectedPrefix),
+              bHasDollar: b.includes(expectedPrefix),
+              aHasAlignDisplay: a.includes('katex-display') && !a.includes('math-fallback'),
+              bHasAlignDisplay: b.includes('katex-display') && !b.includes('math-fallback'),
+              plainNoDisplay: plain.includes('class="katex"') && !plain.includes('katex-display'),
+            };
+          })(),
           totalKatex: document.querySelectorAll('.katex').length,
         };
       })()`);
@@ -664,7 +716,15 @@ test('Headless Chrome E2E: renders all hardened math scenarios with zero .katex-
       assert.ok(res.svgFos.some((fo) => fo.cls.includes('svg-ineq') && fo.katex >= 1 && fo.text.includes('0') && fo.text.includes('p') && fo.text.includes('1')), `SVG $0<p<1$ should render completely: ${JSON.stringify(res.svgFos)}`);
       assert.ok(res.svgFos.some((fo) => fo.cls.includes('svg-split') && fo.katex >= 1 && fo.text.includes('a') && fo.text.includes('b') && fo.text.includes('c')), `SVG cross-tspan formula should merge and render: ${JSON.stringify(res.svgFos)}`);
       assert.equal(res.hasCurrency, true, 'currency $100 / $200 preserved');
+      assert.equal(res.hasCjkPercentCurrency, true, 'currency + % + CJK prose preserved without swallowing characters');
       assert.equal(res.hasShellVars, true, 'shell vars $PATH:$HOME / $a,$b preserved');
+      assert.deepEqual(res.inlineSvgParity, {
+        aHasDollar: true,
+        bHasDollar: true,
+        aHasAlignDisplay: true,
+        bHasAlignDisplay: true,
+        plainNoDisplay: true,
+      }, 'VLMath.inlineMathHTML and VLSvg.inlineMathHTML match in browser');
 
       if (process.env.VL_SAVE_MATH_SCREENSHOT) {
         const shot = await send('Page.captureScreenshot', { format: 'png' });

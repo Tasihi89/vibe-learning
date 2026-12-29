@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createMcpRead } from '../mcp-read.mjs';
+import { listTopics, loadWorkspaceAsync } from '../render.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CHROME = process.env.CHROME || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'].find((p) => fs.existsSync(p));
@@ -85,6 +86,75 @@ test('项目：列表能筛，默认只给每问的开头，写了 full 才给�
   assert.match(await call('read_project', { project: 'bread', full: true, page: 4 }), /^错：一共 3 页/);
   assert.match(await call('read_project', { project: 'moon' }), /还没有小结[\s\S]*还没有问答/);
   assert.match(await call('read_project', { project: 'nope' }), /^错：没有这个项目/);
+});
+
+test('项目列表：摘要带 subject 时不调用 dream，缺 subject 时先筛再按需读', async (t) => {
+  // 1. topics() 已携带 subject（来自 HOME_CACHE）：任何筛选下 dream 调用次数均为 0
+  const cachedCalls = [];
+  const cached = reader({
+    topics: async () => [
+      { slug: 'moon', title: '月亮为什么有圆缺', scope: '', subject: '', count: 3, at: '2026-01-05T00:00:00.000Z', course: null },
+      { slug: 'bread', title: '面包怎么发起来', scope: '弄懂酵母', subject: '烘焙', count: 95, at: '2026-01-02T00:00:00.000Z', course: null },
+      { slug: 'orbit', title: '轨道力学入门', scope: '', subject: '天文', count: 12, at: '2026-01-01T00:00:00.000Z', course: null },
+    ],
+    dream: async (slug) => { cachedCalls.push(slug); return null; },
+  });
+  assert.match(await cached.call('list_projects', {}), /^共 3 个：\n- moon｜月亮为什么有圆缺｜还没分科｜3 问｜最近 2026-01-05 00:00 UTC\n- bread｜面包怎么发起来｜烘焙｜95 问[\s\S]*\n- orbit｜轨道力学入门｜天文｜12 问/);
+  assert.match(await cached.call('list_projects', { query: '烘焙' }), /^共 1 个：\n- bread｜面包怎么发起来｜烘焙｜95 问/);
+  assert.match(await cached.call('list_projects', { since: '2026-01-04' }), /^共 1 个：\n- moon｜月亮为什么有圆缺｜还没分科｜3 问/);
+  assert.match(await cached.call('list_projects', { limit: 1 }), /^共 3 个，先列最近的 1 个：\n- moon｜月亮为什么有圆缺｜还没分科｜3 问/);
+  assert.deepEqual(cachedCalls, [], 'topics() 已有 subject 时不应调用 dream');
+
+  // 2. topics() 省略 subject（兼容路径）：无 query 时先 since 再 limit 截断，有 query 时仅读通过 since 的条目
+  const fallbackTopics = [
+    { slug: 'moon', title: '月亮为什么有圆缺', scope: '', count: 3, at: '2026-01-05T00:00:00.000Z', course: null },
+    { slug: 'bread', title: '面包怎么发起来', scope: '弄懂酵母', count: 95, at: '2026-01-02T00:00:00.000Z', course: null },
+    { slug: 'orbit', title: '轨道力学入门', scope: '', count: 12, at: '2026-01-01T00:00:00.000Z', course: null },
+  ];
+  const subjects = { bread: '烘焙', orbit: '天文' };
+  let dreamCalls = [];
+  const fallback = reader({
+    topics: async () => fallbackTopics,
+    dream: async (slug) => {
+      dreamCalls.push(slug);
+      return subjects[slug] ? { digest: { subject: subjects[slug], text: '' } } : null;
+    },
+  });
+
+  dreamCalls = [];
+  assert.match(await fallback.call('list_projects', { limit: 1 }), /^共 3 个，先列最近的 1 个：\n- moon｜月亮为什么有圆缺｜还没分科｜3 问/);
+  assert.deepEqual(dreamCalls, ['moon'], '无 query + limit=1 时只读截断后的条目');
+
+  dreamCalls = [];
+  assert.match(await fallback.call('list_projects', { since: '2026-01-04' }), /^共 1 个：\n- moon｜月亮为什么有圆缺｜还没分科｜3 问/);
+  assert.deepEqual(dreamCalls, ['moon'], 'since 过滤后只读符合时间的条目');
+
+  dreamCalls = [];
+  assert.match(await fallback.call('list_projects', { since: '2026-01-02', query: '烘焙' }), /^共 1 个：\n- bread｜面包怎么发起来｜烘焙｜95 问/);
+  assert.deepEqual(dreamCalls, ['moon', 'bread'], '有 query 时仅对通过 since 过滤的条目调用 dream');
+
+  dreamCalls = [];
+  assert.equal(await fallback.call('list_projects', { since: '2026-02-01' }), '没有符合的项目。');
+  assert.deepEqual(dreamCalls, [], 'since 过滤后为空时不应调用 dream');
+
+  // 3. render.mjs 的 buildTopicSummary（经 listTopics / loadWorkspaceAsync）保留 subject
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-subject-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const writeTopic = (slug, obj) => {
+    fs.mkdirSync(path.join(dir, slug), { recursive: true });
+    fs.writeFileSync(path.join(dir, slug, 'topic.json'), JSON.stringify(obj));
+  };
+  writeTopic('bread', { slug: 'bread', title: '面包', createdAt: '2026-01-02T00:00:00.000Z', dream: { digest: { subject: '烘焙', text: '小结' } } });
+  writeTopic('moon', { slug: 'moon', title: '月亮', createdAt: '2026-01-05T00:00:00.000Z', dream: { digest: { subject: '   ' } } });
+  writeTopic('raw', { slug: 'raw', title: '新题', createdAt: '2026-01-01T00:00:00.000Z' });
+
+  const sync = listTopics(dir);
+  const asyncSnap = await loadWorkspaceAsync(dir);
+  assert.deepEqual(asyncSnap.topics, sync);
+  assert.deepEqual(
+    sync.map((x) => [x.slug, x.subject]),
+    [['moon', ''], ['bread', '烘焙'], ['raw', '']],
+  );
 });
 
 // 真浏览器：开一个 Chrome 走授权页。去 claude.ai 和谷歌的请求拦下来，不真的发出去
