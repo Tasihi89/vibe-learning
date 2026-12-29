@@ -197,23 +197,23 @@ async function handle(req, res) {
   const parts = url.pathname.split('/').filter(Boolean);
 
   // 首页：学过的项目，和开新项目的输入框
-  if (!parts.length) return html(res, await homePage());
+  if (!parts.length) return html(res, await homePage(req));
   // 一门课的页：这门课的每一集。项目名里没有下划线，不会撞上
   if (parts[0] === '_course' && parts.length === 2 && req.method === 'GET') {
     if (!url.pathname.endsWith('/')) { res.writeHead(302, { Location: url.pathname + '/' }); return res.end(); }
     let id;
     try { id = decodeURIComponent(parts[1]); } catch { return json(res, 400, { error: 'path' }); }
-    return html(res, await homePage(id));
+    return html(res, await homePage(req, id));
   }
   // 学习画像：做梦整理出来的，能看能改
   if (parts[0] === '_profile' && parts.length === 1 && req.method === 'GET') {
     if (!url.pathname.endsWith('/')) { res.writeHead(302, { Location: url.pathname + '/' }); return res.end(); }
-    return html(res, await profilePage());
+    return html(res, await profilePage(req));
   }
   if (parts[0] === 'api') {
     if (req.method === 'GET' && parts[1] === 'profile') return sendProfile(req, res);
     if (req.method === 'POST' && parts[1] === 'profile') return editProfile(req, res);
-    if (req.method === 'GET' && parts[1] === 'home') return sendHome(req, res);
+    if (req.method === 'GET' && parts[1] === 'home') return sendHome(req, res, url.searchParams.get('course'));
     if (req.method === 'POST' && parts[1] === 'new') return newTopic(req, res);
     // 首页附的图：项目还没建，先放数据目录的 _uploads/media/，开项目时挪进项目
     if (req.method === 'POST' && parts[1] === 'upload') { sweepUploads(); return saveUpload(req, res, UPLOADS); }
@@ -669,9 +669,30 @@ async function refreshHomeSnapshot() {
   const data = { topics, models, page, modes };
   const body = JSON.stringify(data);
   const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
-  homeSnap = { data, body, etag, page, modesKey, gen };
+  homeSnap = { data, body, etag, page, modesKey, gen, courseSnaps: new Map() };
   setExpiry();
   return homeSnap;
+}
+function getCourseHomeSnapshot(baseSnap, courseId) {
+  if (!baseSnap.courseSnaps) baseSnap.courseSnaps = new Map();
+  const cached = baseSnap.courseSnaps.get(courseId);
+  if (cached) return cached;
+  const topics = baseSnap.data.topics.filter((t) => t.course && t.course.id === courseId);
+  if (!topics.length) {
+    if (!baseSnap.emptyCourseSnap) {
+      const data = { topics: [], models: [], page: baseSnap.data.page, modes: baseSnap.data.modes };
+      const body = JSON.stringify(data);
+      const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
+      baseSnap.emptyCourseSnap = { data, body, etag };
+    }
+    return baseSnap.emptyCourseSnap;
+  }
+  const data = { topics, models: [], page: baseSnap.data.page, modes: baseSnap.data.modes };
+  const body = JSON.stringify(data);
+  const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
+  const snap = { data, body, etag };
+  baseSnap.courseSnaps.set(courseId, snap);
+  return snap;
 }
 async function getHomeSnapshot() {
   const wantGen = homeMutationGen;
@@ -697,10 +718,13 @@ async function getHomeSnapshot() {
   }
   return snap;
 }
-function sendJsonSnapshot(req, res, snap, cacheControl) {
+function snapshotVariant(req, snap) {
   if (!snap.raw) snap.raw = Buffer.from(snap.body, 'utf8');
   const enc = snap.raw.length >= COMPRESS_MIN_BYTES ? pickEncoding(req?.headers?.['accept-encoding']) : '';
-  const etag = variantEtag(snap.etag, enc);
+  return { enc, etag: variantEtag(snap.etag, enc) };
+}
+function sendJsonSnapshot(req, res, snap, cacheControl) {
+  const { enc, etag } = snapshotVariant(req, snap);
   if (cacheControl !== 'no-store' && req && etagMatches(req.headers['if-none-match'], etag)) {
     res.writeHead(304, {
       ETag: etag,
@@ -731,16 +755,20 @@ function sendJsonSnapshot(req, res, snap, cacheControl) {
   res.writeHead(200, headers);
   return res.end(isHead ? undefined : bodyBuf);
 }
-async function sendHome(req, res) {
-  return sendJsonSnapshot(req, res, await getHomeSnapshot(), 'no-cache');
+async function sendHome(req, res, course) {
+  const baseSnap = await getHomeSnapshot();
+  const snap = course ? getCourseHomeSnapshot(baseSnap, course) : baseSnap;
+  return sendJsonSnapshot(req, res, snap, 'no-cache');
 }
 // course：打开的是哪门课的页（没有就是首页）
-async function homePage(course) {
-  const [tpl, snap] = await Promise.all([
+async function homePage(req, course) {
+  const [tpl, baseSnap] = await Promise.all([
     fsp.readFile(path.join(HERE, 'home.html'), 'utf8'),
     getHomeSnapshot(),
   ]);
-  return tpl.replace('__HOME_JSON__', () => embed({ ...snap.data, svgPolicy: SVG_POLICY, ...(course ? { course } : {}) }));
+  const snap = course ? getCourseHomeSnapshot(baseSnap, course) : baseSnap;
+  const { etag } = snapshotVariant(req, snap);
+  return tpl.replace('__HOME_JSON__', () => embed({ ...snap.data, etag, svgPolicy: SVG_POLICY, ...(course ? { course } : {}) }));
 }
 
 // ---------- 开新项目 ----------
@@ -2285,9 +2313,10 @@ async function sendProfile(req, res) {
 function sendProfileSnapNoStore(res, snap) {
   return sendJsonSnapshot(res.req, res, snap, 'no-store');
 }
-async function profilePage() {
+async function profilePage(req) {
   const [tpl, snap] = await Promise.all([fsp.readFile(path.join(HERE, 'profile.html'), 'utf8'), getProfileSnapshot()]);
-  return tpl.replace('__PROFILE_JSON__', () => embed({ ...snap.data, gate: hasPasswordGate() }));
+  const { etag } = snapshotVariant(req, snap);
+  return tpl.replace('__PROFILE_JSON__', () => embed({ ...snap.data, etag, gate: hasPasswordGate() }));
 }
 // 页面要的：学习习惯、每一科写了什么、这一科各个项目里的点分到哪一档、依据是哪个回答
 async function profileView() {
@@ -3582,14 +3611,17 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
     console.log(new Date().toISOString(), '视觉校验未通过，定向修图', path.basename(dir), qa?.id || '-', lastValidation.errors.join('；'));
     const t0 = Date.now();
     const threadCtx = await resolveThreadRepairContext(dir, qa0);
+    const effectiveRetell = (qa0 && qa0.retell) || threadCtx.retell || null;
+    const detailMode = body?.qa?.detailMode === true && !isCard && !inRetell && !effectiveRetell;
     rep = await repairAnswer({
       text: finalResult.text,
       question: qa0 ? qa0.q : '',
       context: {
         card: isCard,
         anchor: (qa0 && qa0.anchor) || threadCtx.anchor || null,
-        retell: (qa0 && qa0.retell) || threadCtx.retell || null,
+        retell: effectiveRetell,
         brief: typeof stored?.brief === 'string' ? stored.brief : '',
+        detailMode,
       },
       maxAttempts: Math.max(0, MAX_REPAIR_ATTEMPTS - repairAttempts),
       requireView: !(askBack && /"ask"\s*:\s*true/.test(finalResult.text)), // 追问写坏了格式只修字，不补图

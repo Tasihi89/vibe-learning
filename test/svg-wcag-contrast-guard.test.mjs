@@ -1102,3 +1102,131 @@ test('headless Chrome verifies layered step SVG steady-state contrast guard, mut
   assert.ok(step2DarkAgain.excl.cS2Tone && step2DarkAgain.excl.pS2Tone && step2DarkAgain.excl.tS2Tone);
   assert.ok(step2DarkAgain.excl.cS2Cr >= 3.0 && step2DarkAgain.excl.pS2Cr >= 3.0 && step2DarkAgain.excl.tS2Cr >= 4.5);
 });
+
+test('SVG contrast gate semantics: unclosed filled <path>, invisible fill="none"/alpha=0 <text>/<tspan>, and fill="currentColor"', () => {
+  // 1. Unclosed filled <path> (omitting Z) with hardcoded #ffffff and highlight var(--accent) must match explicit-Z rejection
+  const unclosedWhitePath =
+    '<svg viewBox="0 0 400 140">' +
+    '<path d="M 40 30 H 220 V 100 H 40" fill="#ffffff"/>' +
+    '<text x="130" y="70" text-anchor="middle" style="fill:var(--ink)">无Z白底</text>' +
+    '<line x1="220" y1="65" x2="320" y2="65" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const closedWhitePath = unclosedWhitePath.replace('V 100 H 40"', 'V 100 H 40 Z"');
+  const rUnclosedWhite = validateSvgMarkup(unclosedWhitePath);
+  const rClosedWhite = validateSvgMarkup(closedWhitePath);
+  assert.equal(rUnclosedWhite.ok, false);
+  assert.equal(rUnclosedWhite.gates.svg_highlight_contrast, false);
+  assert.ok(rUnclosedWhite.metrics.highlightInkMismatches >= 1);
+  assert.equal(rUnclosedWhite.ok, rClosedWhite.ok);
+  assert.equal(rUnclosedWhite.metrics.highlightInkMismatches, rClosedWhite.metrics.highlightInkMismatches);
+
+  const unclosedAccentPath =
+    '<svg viewBox="0 0 400 140">' +
+    '<path d="M 40 30 H 220 V 100 H 40" style="fill:var(--accent)"/>' +
+    '<text x="130" y="70" text-anchor="middle" style="fill:var(--ink)">无Z高亮</text>' +
+    '<line x1="220" y1="65" x2="320" y2="65" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const closedAccentPath = unclosedAccentPath.replace('V 100 H 40"', 'V 100 H 40 Z"');
+  const rUnclosedAccent = validateSvgMarkup(unclosedAccentPath);
+  const rClosedAccent = validateSvgMarkup(closedAccentPath);
+  assert.equal(rUnclosedAccent.ok, false);
+  assert.equal(rUnclosedAccent.gates.svg_highlight_contrast, false);
+  assert.ok(rUnclosedAccent.metrics.highlightInkMismatches >= 1);
+  assert.equal(rUnclosedAccent.ok, rClosedAccent.ok);
+  assert.equal(rUnclosedAccent.metrics.highlightInkMismatches, rClosedAccent.metrics.highlightInkMismatches);
+
+  // Degenerate open line and fill="none" wireframe <path> must NOT false-positive
+  const degenerateAndStrokeOnlyPaths =
+    '<svg viewBox="0 0 400 140">' +
+    '<path d="M 40 65 L 180 65 L 320 65" style="fill:var(--accent);stroke:var(--ink-2)"/>' +
+    '<path d="M 40 30 H 220 V 100 H 40" fill="none" stroke="var(--rule)"/>' +
+    '<text x="130" y="70" text-anchor="middle" style="fill:var(--ink)">正常文字</text>' +
+    '</svg>';
+  const rDegenerate = validateSvgMarkup(degenerateAndStrokeOnlyPaths);
+  assert.equal(rDegenerate.ok, true, rDegenerate.errors.join('; '));
+  assert.equal(rDegenerate.metrics.highlightInkMismatches, 0);
+
+  // 2. Non-empty <text> and <tspan> inheriting fill="none" or with zero effective alpha must be rejected with actionable guidance
+  const invisibleTextCases = [
+    {
+      name: '<g fill="none"> inherited by <text>',
+      svg:
+        '<svg viewBox="0 0 400 140">' +
+        '<g fill="none" stroke="var(--rule)">' +
+        '<rect x="40" y="30" width="160" height="60" rx="8"/>' +
+        '<text x="120" y="66" text-anchor="middle">隐形继承字</text>' +
+        '</g>' +
+        '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+        '</svg>',
+    },
+    {
+      name: '<g style="fill:none"> inherited by <tspan>',
+      svg:
+        '<svg viewBox="0 0 400 140">' +
+        '<g style="fill:none;stroke:var(--rule)">' +
+        '<rect x="40" y="30" width="160" height="60" rx="8"/>' +
+        '<text x="120" y="66" text-anchor="middle"><tspan>隐形段</tspan></text>' +
+        '</g>' +
+        '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+        '</svg>',
+    },
+    {
+      name: 'explicit fill-opacity="0" on <text>',
+      svg:
+        '<svg viewBox="0 0 400 140">' +
+        '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--accent-soft)"/>' +
+        '<text x="120" y="66" text-anchor="middle" fill-opacity="0" style="fill:var(--ink)">零透明字</text>' +
+        '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+        '</svg>',
+    },
+  ];
+  for (const tc of invisibleTextCases) {
+    const res = validateSvgMarkup(tc.svg);
+    assert.equal(res.ok, false, `[${tc.name}] must be rejected`);
+    assert.equal(res.gates.svg_highlight_contrast, false, `[${tc.name}] must fail svg_highlight_contrast`);
+    assert.ok(res.metrics.highlightInkMismatches >= 1, `[${tc.name}] must increment highlightInkMismatches`);
+    assert.ok(
+      res.errors.some((e) => e.includes('不可见') && e.includes('style="fill:var(--ink)"')),
+      `[${tc.name}] expected invisible-text guidance, got: ${res.errors.join('; ')}`,
+    );
+  }
+
+  // 3. fill="currentColor" maps to --ink: passes on bare canvas and var(--accent-soft), enforces highlight ink on --marker/--accent, and checks dual-theme contrast on low-contrast bg
+  const currentColorLegalSvg =
+    '<svg viewBox="0 0 480 140">' +
+    '<rect x="20" y="30" width="160" height="60" rx="8" style="fill:var(--accent-soft)"/>' +
+    '<text x="100" y="66" text-anchor="middle" fill="currentColor">语义底色字</text>' +
+    '<text x="320" y="66" text-anchor="middle" style="fill:currentColor">裸画布字</text>' +
+    '<line x1="180" y1="60" x2="260" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rCcLegal = validateSvgMarkup(currentColorLegalSvg);
+  assert.equal(rCcLegal.ok, true, rCcLegal.errors.join('; '));
+  assert.equal(rCcLegal.gates.svg_highlight_contrast, true);
+  assert.equal(rCcLegal.metrics.highlightInkMismatches, 0);
+
+  const currentColorOnMarker =
+    '<svg viewBox="0 0 400 140">' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--marker)"/>' +
+    '<text x="120" y="66" text-anchor="middle" fill="currentColor">高亮底电流色</text>' +
+    '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rCcMarker = validateSvgMarkup(currentColorOnMarker);
+  assert.equal(rCcMarker.ok, false);
+  assert.equal(rCcMarker.gates.svg_highlight_contrast, false);
+  assert.ok(rCcMarker.errors.some((e) => e.includes('高亮配色不匹配') && e.includes('var(--marker-ink)')), rCcMarker.errors.join('; '));
+
+  const currentColorLowContrast =
+    '<svg viewBox="0 0 400 140">' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--marker);fill-opacity:0.4"/>' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--marker);fill-opacity:0.4"/>' +
+    '<text x="120" y="66" text-anchor="middle" fill="currentColor">低对比叠色</text>' +
+    '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rCcLow = validateSvgMarkup(currentColorLowContrast);
+  assert.equal(rCcLow.ok, false);
+  assert.equal(rCcLow.gates.svg_highlight_contrast, false);
+  assert.ok(
+    rCcLow.errors.some((e) => e.includes('双主题对比度不足') && !e.includes('硬编码色值') && !e.includes('无法解析双主题对比度')),
+    `Expected dual-theme contrast error for currentColor on low-contrast bg, got: ${rCcLow.errors.join('; ')}`,
+  );
+});
