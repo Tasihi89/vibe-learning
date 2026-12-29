@@ -19,7 +19,7 @@ import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopicAsync, codeRevAsync, listTopicSlugsAsync, statTopicLightFingerprint, sameLightFingerprint, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
 import { SVG_POLICY, createGateMap, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, appendMathErrorTelemetry, summarizeTelemetry, isAskBack } from './visual-validator.mjs';
-import { HOST, UPLOAD_NAME, createAccess, randomToken, validAppToken, COMPRESS_MIN_BYTES, pickEncoding, compressBuffer, variantEtag, sendCompressed } from './access.mjs';
+import { HOST, UPLOAD_NAME, createAccess, randomToken, validAppToken, COMPRESS_MIN_BYTES, pickEncoding, compressBufferAsync, variantEtag, sendCompressed } from './access.mjs';
 import { appRule, createPermissions, grantTools, isPathInsideDir, topicFile } from './permissions.mjs';
 import { repairAnswer } from './answer-repair.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, reportFeedback, crumb, inRequest, routeOf, count, head, tail, hostOf, task, taskOutcome, taskDefault, taskAttrs, step, startStep } from './sentry.mjs';
@@ -841,12 +841,33 @@ async function getHomeSnapshot() {
   }
   return snap;
 }
+async function getCompressedCached(entry, enc) {
+  if (enc === 'br') {
+    if (entry.br) return entry.br;
+    if (!entry.brPromise) {
+      entry.brPromise = compressBufferAsync(entry.raw, 'br')
+        .then((out) => { entry.br = out; return out; })
+        .finally(() => { entry.brPromise = null; });
+    }
+    return entry.brPromise;
+  }
+  if (enc === 'gzip') {
+    if (entry.gzip) return entry.gzip;
+    if (!entry.gzipPromise) {
+      entry.gzipPromise = compressBufferAsync(entry.raw, 'gzip')
+        .then((out) => { entry.gzip = out; return out; })
+        .finally(() => { entry.gzipPromise = null; });
+    }
+    return entry.gzipPromise;
+  }
+  return entry.raw;
+}
 function snapshotVariant(req, snap) {
   if (!snap.raw) snap.raw = Buffer.from(snap.body, 'utf8');
   const enc = snap.raw.length >= COMPRESS_MIN_BYTES ? pickEncoding(req?.headers?.['accept-encoding']) : '';
   return { enc, etag: variantEtag(snap.etag, enc) };
 }
-function sendJsonSnapshot(req, res, snap, cacheControl) {
+async function sendJsonSnapshot(req, res, snap, cacheControl) {
   const { enc, etag } = snapshotVariant(req, snap);
   if (cacheControl !== 'no-store' && req && etagMatches(req.headers['if-none-match'], etag)) {
     res.writeHead(304, {
@@ -857,23 +878,26 @@ function sendJsonSnapshot(req, res, snap, cacheControl) {
     });
     return res.end();
   }
-  let bodyBuf = snap.raw;
-  if (enc === 'br') {
-    if (!snap.br) snap.br = compressBuffer(snap.raw, 'br');
-    bodyBuf = snap.br;
-  } else if (enc === 'gzip') {
-    if (!snap.gzip) snap.gzip = compressBuffer(snap.raw, 'gzip');
-    bodyBuf = snap.gzip;
-  }
   const isHead = req?.method === 'HEAD';
+  let bodyBuf = snap.raw;
+  let actualEnc = enc;
+  if (!isHead && enc) {
+    try {
+      bodyBuf = await getCompressedCached(snap, enc);
+    } catch {
+      actualEnc = '';
+      bodyBuf = snap.raw;
+    }
+  }
+  if (res.destroyed || res.writableEnded || res.headersSent) return;
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': cacheControl,
-    ETag: etag,
+    ETag: actualEnc === enc ? etag : snap.etag,
     Vary: 'Accept-Encoding',
     'X-Content-Type-Options': 'nosniff',
   };
-  if (enc) headers['Content-Encoding'] = enc;
+  if (actualEnc) headers['Content-Encoding'] = actualEnc;
   if (!isHead) headers['Content-Length'] = bodyBuf.length;
   res.writeHead(200, headers);
   return res.end(isHead ? undefined : bodyBuf);
@@ -2884,7 +2908,7 @@ async function listFilesAsync(dir, { sort = true } = {}) {
 // ---------- 页面用的开源库：vendor/ 下的文件 ----------
 const VENDOR_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2' };
 const VENDOR_COMPRESSIBLE = new Set(['.js', '.css']);
-const VENDOR_CACHE = new Map(); // absPath -> { mtimeMs, size, raw, etag, br, gzip }
+const VENDOR_CACHE = new Map(); // absPath -> { mtimeMs, size, raw, etag, br, gzip, brPromise, gzipPromise }
 async function sendVendor(req, res, rel) {
   const base = path.join(HERE, 'vendor');
   const f = path.resolve(base, rel);
@@ -2904,9 +2928,14 @@ async function sendVendor(req, res, rel) {
       VENDOR_CACHE.delete(f);
       return json(res, 404, { error: 'not_found' });
     }
-    const etag = '"' + crypto.createHash('sha256').update(raw).digest('base64url') + '"';
-    entry = { mtimeMs: st.mtimeMs, size: st.size, raw, etag, br: null, gzip: null };
-    VENDOR_CACHE.set(f, entry);
+    const existing = VENDOR_CACHE.get(f);
+    if (existing && existing.mtimeMs === st.mtimeMs && existing.size === st.size) {
+      entry = existing;
+    } else {
+      const etag = '"' + crypto.createHash('sha256').update(raw).digest('base64url') + '"';
+      entry = { mtimeMs: st.mtimeMs, size: st.size, raw, etag, br: null, gzip: null, brPromise: null, gzipPromise: null };
+      VENDOR_CACHE.set(f, entry);
+    }
   }
   // vl- 开头的是这个项目自己的脚本（比如自定义 API），会跟着更新，每次协商验证
   const cacheControl = path.basename(f).startsWith('vl-') ? 'no-cache' : 'max-age=86400';
@@ -2919,23 +2948,26 @@ async function sendVendor(req, res, rel) {
     res.writeHead(304, h304);
     return res.end();
   }
-  let bodyBuf = entry.raw;
-  if (enc === 'br') {
-    if (!entry.br) entry.br = compressBuffer(entry.raw, 'br');
-    bodyBuf = entry.br;
-  } else if (enc === 'gzip') {
-    if (!entry.gzip) entry.gzip = compressBuffer(entry.raw, 'gzip');
-    bodyBuf = entry.gzip;
-  }
   const isHead = req.method === 'HEAD';
+  let bodyBuf = entry.raw;
+  let actualEnc = enc;
+  if (!isHead && enc) {
+    try {
+      bodyBuf = await getCompressedCached(entry, enc);
+    } catch {
+      actualEnc = '';
+      bodyBuf = entry.raw;
+    }
+  }
+  if (res.destroyed || res.writableEnded || res.headersSent) return;
   const headers = {
     'Content-Type': type,
     'Cache-Control': cacheControl,
-    ETag: etag,
+    ETag: actualEnc === enc ? etag : entry.etag,
     'X-Content-Type-Options': 'nosniff',
   };
   if (compressible) headers.Vary = 'Accept-Encoding';
-  if (enc) headers['Content-Encoding'] = enc;
+  if (actualEnc) headers['Content-Encoding'] = actualEnc;
   if (!isHead) headers['Content-Length'] = bodyBuf.length;
   res.writeHead(200, headers);
   return res.end(isHead ? undefined : bodyBuf);
@@ -3736,14 +3768,17 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
     console.log(new Date().toISOString(), '视觉校验未通过，定向修图', path.basename(dir), qa?.id || '-', lastValidation.errors.join('；'));
     const t0 = Date.now();
     const threadCtx = await resolveThreadRepairContext(dir, qa0);
+    const effectiveRetell = (qa0 && qa0.retell) || threadCtx.retell || null;
+    const detailMode = body?.qa?.detailMode === true && !isCard && !inRetell && !effectiveRetell;
     rep = await repairAnswer({
       text: finalResult.text,
       question: qa0 ? qa0.q : '',
       context: {
         card: isCard,
         anchor: (qa0 && qa0.anchor) || threadCtx.anchor || null,
-        retell: (qa0 && qa0.retell) || threadCtx.retell || null,
+        retell: effectiveRetell,
         brief: typeof stored?.brief === 'string' ? stored.brief : '',
+        detailMode,
       },
       maxAttempts: Math.max(0, MAX_REPAIR_ATTEMPTS - repairAttempts),
       requireView: !(askBack && /"ask"\s*:\s*true/.test(finalResult.text)), // 追问写坏了格式只修字，不补图
@@ -4691,7 +4726,7 @@ function readBody(req, res, max = MAX_BODY) {
 
 function json(res, code, v) {
   const raw = Buffer.from(JSON.stringify(v), 'utf8');
-  sendCompressed(res, code, {
+  return sendCompressed(res, code, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',

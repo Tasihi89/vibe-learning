@@ -274,13 +274,7 @@
           const tex = src.slice(i + 1, close);
           const beforeClose = src[close - 1];
           const afterClose = close + 1 < end ? src[close + 1] : '';
-          const strippedForCjk = tex.replace(MATH_TEXT_CMD_RE, '');
-          if (
-            !/\s/.test(beforeClose) &&
-            !/^\d/.test(afterClose) &&
-            !isShellVarSpan(tex, afterClose) &&
-            !/[\u3400-\u9fff\uff00-\uffef]/.test(strippedForCjk)
-          ) {
+          if (isValidInlineDollarMath(tex, beforeClose, afterClose)) {
             ranges.push([i, close + 1]);
             i = close + 1;
             continue;
@@ -394,6 +388,25 @@
   // Shell / PHP 等变量串（如 $PATH:$HOME、$a,$b、$DIR/$FILE）：单个 $...$ 内仅含变量名加末尾分隔符，且结尾 $ 紧跟字母或下划线时不当公式
   function isShellVarSpan(tex, nextChar) {
     return /^[A-Za-z0-9_]+[:,/;.|-]*$/.test(tex) && /^[A-Za-z_]/.test(nextChar || '');
+  }
+
+  // 共享单 $ 行内公式合法性判定（由 scanMathSourceRanges 与 scanMath 共用）：
+  // 闭定界符前不能是空白、后不能紧跟数字（防止 $100 到 $200 误判）、排除 Shell/PHP 变量串，
+  // 且剥离 \text{...} 等文本命令后不得包含中文字符（防止「成本$100，利润$x$」吞并中文正文）。
+  function isValidInlineDollarMath(tex, beforeClose, afterClose) {
+    if (!tex || /\s/.test(beforeClose) || /^\d/.test(afterClose || '') || isShellVarSpan(tex, afterClose)) {
+      return false;
+    }
+    const strippedForCjk = tex.replace(MATH_TEXT_CMD_RE, '');
+    return !/[\u3400-\u9fff\uff00-\uffef]/.test(strippedForCjk);
+  }
+
+  // 仅将非代码纯文本中未被前导反斜杠抵消的 \$（奇数个连续反斜杠紧跟 $）还原为 $，
+  // 保留 \\$ 等偶数反斜杠序列不变。
+  function unescapeDollarText(s) {
+    const str = String(s == null ? '' : s);
+    if (str.indexOf('\\$') < 0) return str;
+    return str.replace(/(\\+)\$/g, (m, bs) => ((bs.length & 1) === 1 ? bs.slice(0, -1) + '$' : m));
   }
 
   // 判断索引 pos 处的字符是否被奇数个反斜杠转义
@@ -597,8 +610,7 @@
           const tex = s.slice(i + 1, close);
           const beforeClose = s[close - 1];
           const afterClose = s[close + 1] || '';
-          // 闭定界符前不能是空白，后不能紧跟数字（防止 $100 到 $200 误判），且排除 Shell/PHP 变量串
-          if (!/\s/.test(beforeClose) && !/^\d/.test(afterClose) && !isShellVarSpan(tex, afterClose)) {
+          if (isValidInlineDollarMath(tex, beforeClose, afterClose)) {
             flushText(i);
             tokens.push({ type: 'math', tex, display: false, delim: '$', raw: s.slice(i, close + 1), start: i, end: close + 1 });
             i = close + 1;
@@ -734,20 +746,25 @@
     return null;
   }
 
-  // 安全渲染行内 KaTeX 公式：所有非公式文本严格 HTML 转义，统一强制 displayMode: false；
+  // 安全渲染行内 KaTeX 公式：所有非公式文本严格 HTML 转义并还原非代码中的 \$，默认保护反引号行内代码；
+  // 普通公式维持 displayMode: false，仅 align/equation/gather 等强制 display 环境提升为 displayMode: true；
   // 缺少 KaTeX 时回退为转义纯文本，单个公式解析失败时降级为 <code class="math-fallback">。
   function inlineMathHTML(text, opts) {
     const raw = String(text == null ? '' : text);
     if (!raw) return '';
     const katex = resolveKatex(opts);
     if (!katex) return escHtml(raw);
-    const tokens = scanMath(raw, { preserveCode: Boolean(opts && opts.preserveCode) });
-    if (!tokens.some((tk) => tk.type === 'math')) return escHtml(raw);
+    const preserveCode = !(opts && opts.preserveCode === false);
+    const tokens = scanMath(raw, { preserveCode });
+    if (!tokens.some((tk) => tk.type === 'math')) {
+      if (raw.indexOf('\\$') < 0) return escHtml(raw);
+      return tokens.map((tk) => escHtml(tk.type === 'text' ? unescapeDollarText(tk.raw) : tk.raw)).join('');
+    }
     let out = '';
     for (let i = 0; i < tokens.length; i++) {
       const tk = tokens[i];
       if (tk.type !== 'math') {
-        out += escHtml(tk.raw);
+        out += escHtml(tk.type === 'text' ? unescapeDollarText(tk.raw) : tk.raw);
         continue;
       }
       const src = texFix(tk.tex).trim();
@@ -758,8 +775,8 @@
       try {
         out += katex.renderToString(src, {
           throwOnError: true,
-          displayMode: false,
-          output: 'html',
+          displayMode: DISPLAY_ENV_RE.test(src),
+          output: 'htmlAndMathml',
           strict: 'ignore',
         });
       } catch {
@@ -769,6 +786,29 @@
     return out;
   }
 
+  // 基于 scanMath 的公式安全截断：当截断点落入数学公式 token 内部时，回退到该公式起始位置前截断，
+  // 避免切出未闭合的 $...$ / $$...$$ / \(...\) / \[...\] 定界符；若首个公式本身超长，则保留完整公式。
+  function truncateMath(s, n) {
+    const str = String(s == null ? '' : s);
+    const limit = Number(n);
+    if (!str || !Number.isFinite(limit) || limit < 0 || str.length <= limit) return str;
+    if (limit === 0) return '…';
+    if (str.indexOf('$') < 0 && str.indexOf('\\(') < 0 && str.indexOf('\\[') < 0 && str.indexOf('\\begin{') < 0) {
+      return str.slice(0, limit) + '…';
+    }
+    const tokens = scanMath(str, { preserveCode: false });
+    for (let i = 0; i < tokens.length; i++) {
+      const tk = tokens[i];
+      if (tk.type === 'math' && tk.start < limit && limit < tk.end) {
+        const before = str.slice(0, tk.start).trimEnd();
+        if (before) return before + '…';
+        return str.slice(0, tk.end) + (tk.end < str.length ? '…' : '');
+      }
+      if (tk.end >= limit) break;
+    }
+    return str.slice(0, limit) + '…';
+  }
+
   return {
     LATEX_BFNRT_COMMANDS,
     LATEX_BFNRT_RE,
@@ -776,6 +816,8 @@
     fixEscapes,
     texFix,
     isShellVarSpan,
+    isValidInlineDollarMath,
+    unescapeDollarText,
     scanMath,
     hasMath,
     stripMathDelims,
@@ -783,5 +825,6 @@
     hasUnclosedMathDelim,
     protectSvgMathLt,
     inlineMathHTML,
+    truncateMath,
   };
 });

@@ -31,6 +31,7 @@ import {
   telemetryFilePath,
 } from '../visual-validator.mjs';
 import { checkTopic, renderTopic } from '../render.mjs';
+import { repairAnswer } from '../answer-repair.mjs';
 import { checkAnswer } from '../serve.mjs';
 import { MEASURE, score, checkDryRunGate, findChrome } from '../eval/visual-eval.mjs';
 import { runCheckOnSvg, VALID_SVG } from '../eval/harness.mjs';
@@ -681,8 +682,9 @@ test('Highlight token pairing: rejects omitted fill or --ink/--ink-2/--ink-3 ove
 });
 
 test('Gate 9 & 10 (svg_highlight_contrast & view_schema): all 5 failure paths flip gates, surface in buildRepairPrompt, and record fail in summarizeTelemetry', () => {
-  assert.equal(QUALITY_GATES.length, 11);
+  assert.equal(QUALITY_GATES.length, 12);
   assert.ok(QUALITY_GATES.includes('svg_highlight_contrast'));
+  assert.ok(QUALITY_GATES.includes('svg_text_alignment'));
   assert.ok(QUALITY_GATES.includes('view_schema'));
   assert.ok(QUALITY_GATES.includes('math_syntax'));
   assert.deepEqual(Object.keys(createGateMap(true)), [...QUALITY_GATES]);
@@ -1251,7 +1253,7 @@ test('Closed solid <path> highlight contrast: catches violations on polygon/curv
   );
   assert.equal(validateSvgMarkup(goodImplicitCurve).ok, true);
 
-  // 4. Open connector <path>, stroke-only closed <path> (fill:none), semi-transparent closed <path>, and <defs> <path> must NOT false-positive
+  // 4. Open connector <path> (fill:none), stroke-only closed <path> (fill:none), semi-transparent closed <path>, degenerate collinear <path>, and <defs> <path> must NOT false-positive
   const safePaths =
     '<svg viewBox="0 0 600 180">' +
     '<defs><path id="p1" d="M 0 0 H 600 V 180 H 0 Z" style="fill:var(--marker)"/></defs>' +
@@ -1261,13 +1263,24 @@ test('Closed solid <path> highlight contrast: catches violations on polygon/curv
     '<text x="300" y="75" text-anchor="middle" style="fill:var(--ink)">描边框</text>' +
     '<path d="M 380 30 H 500 V 110 H 380 Z" style="fill:var(--accent);fill-opacity:0.2"/>' +
     '<text x="440" y="75" text-anchor="middle" style="fill:var(--ink)">半透明底</text>' +
-    '<path d="M 20 130 L 140 130 L 140 170" style="fill:var(--marker)"/>' +
-    '<text x="100" y="150" text-anchor="middle" style="fill:var(--ink)">未闭合折线</text>' +
+    '<path d="M 20 150 L 80 150 L 140 150" style="fill:var(--marker);stroke:var(--ink-2)"/>' +
+    '<text x="80" y="150" text-anchor="middle" style="fill:var(--ink)">退化直线</text>' +
     '</svg>';
   const rSafe = validateSvgMarkup(safePaths);
   assert.equal(rSafe.ok, true, rSafe.errors.join('; '));
   assert.equal(rSafe.gates.svg_highlight_contrast, true);
   assert.equal(rSafe.metrics.highlightInkMismatches, 0);
+
+  // 4b. Non-degenerate unclosed filled <path> (omitting Z) is implicitly closed by SVG browsers and must be rejected
+  const unclosedFilledTriangle =
+    '<svg viewBox="0 0 400 180">' +
+    '<path d="M 20 130 L 140 130 L 140 170" style="fill:var(--marker)"/>' +
+    '<text x="100" y="150" text-anchor="middle" style="fill:var(--ink)">未闭合实心折线</text>' +
+    '</svg>';
+  const rUnclosed = validateSvgMarkup(unclosedFilledTriangle);
+  assert.equal(rUnclosed.ok, false);
+  assert.equal(rUnclosed.gates.svg_highlight_contrast, false);
+  assert.equal(rUnclosed.metrics.highlightInkMismatches, 1);
 
   // 5. Long curved path stays fast due to point cap
   const segs = Array.from({ length: 120 }, (_, i) => `Q ${40 + i * 2} 20 ${42 + i * 2} 80`).join(' ');
@@ -2582,6 +2595,134 @@ test('validateViewBlock: rejects root SVG background styles, full-canvas white r
   const okRes = validateViewBlock(wrap(validSemantic));
   assert.equal(okRes.ok, true, okRes.errors.join('; '));
   assert.equal(okRes.gates.svg_highlight_contrast, true);
+});
+
+test('tokenizeSvg tightens tag boundaries for unescaped < in SVG math and deduplicates errors in validateViewBlock / repairAnswer', async () => {
+  const makeSvg = (firstLabel) =>
+    '<svg viewBox="0 0 720 220">' +
+    '<!-- 注释保留 --><rect x="30" y="50" width="240" height="90" rx="10" style="fill:var(--sheet);stroke:var(--accent)"/>' +
+    `<text x="150" y="100" text-anchor="middle" font-size="16" style="fill:var(--ink)">${firstLabel}</text>` +
+    '<line x1="270" y1="95" x2="430" y2="95" style="stroke:var(--accent);stroke-width:2"/>' +
+    '<rect x="430" y="50" width="240" height="90" rx="10" style="fill:var(--sheet);stroke:var(--rule)"/>' +
+    '<text x="550" y="100" text-anchor="middle" font-size="16" style="fill:var(--ink)">信息熵 <tspan dx="2">最大点</tspan></text>' +
+    '</svg>';
+
+  const wrapAnswer = (svg) => [
+    JSON.stringify({ t: 'text', md: '观察概率区间与熵的关系。' }),
+    JSON.stringify({ t: 'view', kind: 'draw', title: '概率与熵', alt: '概率区间与熵的关系图', svg }),
+  ].join('\n');
+
+  // 1. 对照组（正确转义 &lt;）全量通过
+  const controlSvg = makeSvg('概率 $0 &lt; p &lt; 1$');
+  const controlMarkup = validateSvgMarkup(controlSvg);
+  assert.equal(controlMarkup.ok, true, controlMarkup.errors.join('; '));
+  assert.equal(controlMarkup.metrics.textCount, 2);
+  const controlAnswer = validateAnswer(wrapAnswer(controlSvg));
+  assert.equal(controlAnswer.ok, true, controlAnswer.errors.join('; '));
+
+  // 2. 带空格不等式：$0 < p < 1$
+  const spacedSvg = makeSvg('概率 $0 < p < 1$');
+  const spacedMarkup = validateSvgMarkup(spacedSvg);
+  assert.equal(spacedMarkup.gates.svg_forbidden_tags, true);
+  assert.equal(spacedMarkup.gates.svg_text_density, true);
+  assert.equal(spacedMarkup.metrics.textCount, controlMarkup.metrics.textCount);
+  assert.equal(spacedMarkup.metrics.maxTextWords, controlMarkup.metrics.maxTextWords);
+  assert.equal(spacedMarkup.errors.length, 1);
+  assert.match(spacedMarkup.errors[0], /未转义的小于号 <.*&lt;/);
+
+  const spacedAnswer = validateAnswer(wrapAnswer(spacedSvg));
+  assert.equal(spacedAnswer.ok, false);
+  assert.equal(spacedAnswer.gates.math_syntax, false);
+  assert.equal(spacedAnswer.gates.svg_balanced_tags, true);
+  assert.equal(spacedAnswer.gates.svg_forbidden_tags, true);
+  assert.equal(spacedAnswer.gates.svg_text_density, true);
+  assert.equal(spacedAnswer.errors.length, 1, `Expected single deduplicated math error, got: ${spacedAnswer.errors.join(' | ')}`);
+  assert.match(spacedAnswer.errors[0], /SVG 数学公式.*未转义的小于号 <.*&lt;/);
+  assert.doesNotMatch(spacedAnswer.errors[0], /<\/p>|白名单中的标签/);
+
+  // 3. 紧凑不等式：$a<b$（不吞掉 </text>，不压入伪造 b 标签）
+  const compactControl = validateSvgMarkup(makeSvg('比较 $a &lt; b$'));
+  const compactSvg = makeSvg('比较 $a<b$');
+  const compactMarkup = validateSvgMarkup(compactSvg);
+  assert.equal(compactMarkup.gates.svg_forbidden_tags, true);
+  assert.equal(compactMarkup.gates.svg_text_density, true);
+  assert.equal(compactMarkup.metrics.textCount, compactControl.metrics.textCount);
+  assert.equal(compactMarkup.metrics.maxTextWords, compactControl.metrics.maxTextWords);
+
+  const compactAnswer = validateAnswer(wrapAnswer(compactSvg));
+  assert.equal(compactAnswer.ok, false);
+  assert.equal(compactAnswer.gates.math_syntax, false);
+  assert.equal(compactAnswer.gates.svg_balanced_tags, true);
+  assert.equal(compactAnswer.gates.svg_forbidden_tags, true);
+  assert.equal(compactAnswer.gates.svg_text_density, true);
+  assert.equal(compactAnswer.errors.length, 1, `Expected single error for $a<b$, got: ${compactAnswer.errors.join(' | ')}`);
+
+  // 4. 连续多不等式（带空格 & 紧凑）以及 CDATA 共存
+  for (const multiLabel of ['范围 $0 < a < b < 1$', '链式 $a<b<c$']) {
+    const multiSvg = makeSvg(multiLabel).replace('<!-- 注释保留 -->', '<![CDATA[ok]]>');
+    const multiMarkup = validateSvgMarkup(multiSvg);
+    assert.equal(multiMarkup.gates.svg_forbidden_tags, true, multiLabel);
+    assert.equal(multiMarkup.metrics.textCount, 2, multiLabel);
+    assert.equal(multiMarkup.errors.length, 1, `${multiLabel} should deduplicate unescaped < errors`);
+    const multiAnswer = validateAnswer(wrapAnswer(multiSvg));
+    assert.equal(multiAnswer.gates.math_syntax, false, multiLabel);
+    assert.equal(multiAnswer.gates.svg_balanced_tags, true, multiLabel);
+    assert.equal(multiAnswer.gates.svg_forbidden_tags, true, multiLabel);
+    assert.equal(multiAnswer.errors.length, 1, multiLabel);
+  }
+
+  // 5. 非公式文本中的未转义 <（validateSvgMath 不处理，由 validateSvgMarkup 兜底报告，不伪造标签）
+  for (const plainLabel of ['阈值 score < 60', '关系 a<b']) {
+    const plainSvg = makeSvg(plainLabel);
+    const plainRes = validateAnswer(wrapAnswer(plainSvg));
+    assert.equal(plainRes.ok, false, plainLabel);
+    assert.equal(plainRes.gates.svg_balanced_tags, false, plainLabel);
+    assert.equal(plainRes.gates.svg_forbidden_tags, true, plainLabel);
+    assert.equal(plainRes.gates.math_syntax, true, plainLabel);
+    assert.equal(plainRes.errors.length, 1, plainLabel);
+    assert.match(plainRes.errors[0], /SVG 文本包含未转义的小于号 <.*&lt;/);
+  }
+
+  // 6. 真实非法标签与真实标签失衡依然严格拦截（含与公式未转义 < 共存场景）
+  const realForbiddenSvg = makeSvg('<p>hi</p>');
+  const realForbiddenRes = validateAnswer(wrapAnswer(realForbiddenSvg));
+  assert.equal(realForbiddenRes.ok, false);
+  assert.equal(realForbiddenRes.gates.svg_forbidden_tags, false);
+  assert.ok(realForbiddenRes.errors.some((e) => e.includes('不在白名单中的标签') && e.includes('p')));
+
+  const unclosedGroupSvg = makeSvg('正常').replace('<line ', '<g><line ');
+  const unclosedGroupRes = validateAnswer(wrapAnswer(unclosedGroupSvg));
+  assert.equal(unclosedGroupRes.ok, false);
+  assert.equal(unclosedGroupRes.gates.svg_balanced_tags, false);
+  assert.ok(unclosedGroupRes.errors.some((e) => e.includes('</g>')), `Expected </g> error, got: ${unclosedGroupRes.errors.join(' | ')}`);
+
+  const mixedMathAndUnclosedSvg = spacedSvg.replace('<line ', '<g><line ');
+  const mixedRes = validateAnswer(wrapAnswer(mixedMathAndUnclosedSvg));
+  assert.equal(mixedRes.ok, false);
+  assert.equal(mixedRes.gates.math_syntax, false);
+  assert.equal(mixedRes.gates.svg_balanced_tags, false);
+  assert.ok(mixedRes.errors.some((e) => e.includes('</g>')), `Expected </g> error, got: ${mixedRes.errors.join(' | ')}`);
+  assert.ok(mixedRes.errors.some((e) => e.includes('SVG 数学公式') && e.includes('&lt;')));
+  assert.ok(!mixedRes.errors.some((e) => e.includes('SVG 文本包含未转义的小于号 <')));
+
+  // 7. repairAnswer 透传验证：【没通过的校验】仅含精准 &lt; 提示，无伪造 </p> 或白名单标签 p 报错
+  const capturedPrompts = [];
+  const fixedView = { t: 'view', kind: 'draw', title: '概率与熵', alt: '概率区间与熵的关系图', svg: controlSvg };
+  const repairRes = await repairAnswer({
+    text: wrapAnswer(spacedSvg),
+    question: '为什么 0 < p < 1 时熵最大？',
+    run: async (prompt) => {
+      capturedPrompts.push(prompt);
+      return { text: JSON.stringify(fixedView) };
+    },
+  });
+  assert.equal(repairRes.repaired, 1);
+  assert.equal(repairRes.validation.ok, true, repairRes.validation.errors.join('; '));
+  assert.equal(capturedPrompts.length, 1);
+  const failedChecksSection = capturedPrompts[0].split('【没通过的校验】')[1].split('要求：')[0];
+  assert.match(failedChecksSection, /1\.\s.*SVG 数学公式.*未转义的小于号 <.*&lt;/);
+  assert.doesNotMatch(failedChecksSection, /\n2\./, `Expected only 1 error item in repair prompt, got:\n${failedChecksSection}`);
+  assert.doesNotMatch(failedChecksSection, /<\/p>|不在白名单中的标签|标签不匹配/);
 });
 
 test('validateViewBlock Gate 0b: handles affine matrix determinant scaling, path/polygon backdrops, thin paths, and CSS named colors', () => {

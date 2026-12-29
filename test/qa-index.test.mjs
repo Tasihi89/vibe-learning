@@ -54,6 +54,7 @@ const PREAMBLE = `
     .replace(/"/g, '&quot;');
   const blockHTML = (b) => (b && b.t === 'text' ? '<div class="md">' + String(b.md || '') + '</div>' : '');
   const inlineMathHTML = (s) => String(s);
+  const mathText = (s) => inlineMathHTML(s);
 `;
 
 function loadTemplateHarness() {

@@ -211,6 +211,7 @@ function buildTopicSummary(slug, topic, qas) {
     slug,
     title: str(topic.title) ? topic.title : slug,
     scope: str(topic.scope) ? topic.scope : '',
+    subject: str(topic.dream?.digest?.subject) ? topic.dream.digest.subject : '',
     count: asked.length,
     last: last ? last.q : '',
     at: sorted[sorted.length - 1]?.at || topic.createdAt || '',

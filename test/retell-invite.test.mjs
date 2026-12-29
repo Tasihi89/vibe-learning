@@ -40,8 +40,8 @@ function page(qas, invites) {
   const S = { qas };
   const src = slice('const INVITE_GAP', '// ---------- 存储（本机服务');
   const pageOf = (q) => q.thread || '';
-  return new Function('S', 'TOPIC', 'arr', 'str', 'esc', 'short', 'pageOf', 'qaById', 'pageQAs', 'retellOf', 'isLesson', 'answerText', 'now', 'ICON_RETELL', src + '\nreturn { pickInvite, inviteHTML };')(
-    S, { invites }, (x) => (Array.isArray(x) ? x : []), (x) => typeof x === 'string' && x.trim().length > 0, (s) => String(s).replace(/</g, '&lt;'), (s, n) => String(s).slice(0, n),
+  return new Function('S', 'TOPIC', 'arr', 'str', 'esc', 'mathText', 'short', 'pageOf', 'qaById', 'pageQAs', 'retellOf', 'isLesson', 'answerText', 'now', 'ICON_RETELL', src + '\nreturn { pickInvite, inviteHTML };')(
+    S, { invites }, (x) => (Array.isArray(x) ? x : []), (x) => typeof x === 'string' && x.trim().length > 0, (s) => String(s).replace(/</g, '&lt;'), (s) => String(s).replace(/</g, '&lt;'), (s, n) => String(s).slice(0, n),
     pageOf, (id) => S.qas.find((q) => q.id === id) || null, (t) => S.qas.filter((q) => pageOf(q) === t),
     (t) => (S.qas.find((q) => q.retell && pageOf(q) === t) || {}).retell || null, (q) => !!q?.lesson, (q) => (q.blocks || []).map((b) => b.md || '').join(' '), () => new Date().toISOString(), '',
   );
