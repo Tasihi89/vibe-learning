@@ -1252,7 +1252,7 @@ test('Closed solid <path> highlight contrast: catches violations on polygon/curv
   );
   assert.equal(validateSvgMarkup(goodImplicitCurve).ok, true);
 
-  // 4. Open connector <path>, stroke-only closed <path> (fill:none), semi-transparent closed <path>, and <defs> <path> must NOT false-positive
+  // 4. Open connector <path> (fill:none), stroke-only closed <path> (fill:none), semi-transparent closed <path>, degenerate collinear <path>, and <defs> <path> must NOT false-positive
   const safePaths =
     '<svg viewBox="0 0 600 180">' +
     '<defs><path id="p1" d="M 0 0 H 600 V 180 H 0 Z" style="fill:var(--marker)"/></defs>' +
@@ -1262,13 +1262,24 @@ test('Closed solid <path> highlight contrast: catches violations on polygon/curv
     '<text x="300" y="75" text-anchor="middle" style="fill:var(--ink)">描边框</text>' +
     '<path d="M 380 30 H 500 V 110 H 380 Z" style="fill:var(--accent);fill-opacity:0.2"/>' +
     '<text x="440" y="75" text-anchor="middle" style="fill:var(--ink)">半透明底</text>' +
-    '<path d="M 20 130 L 140 130 L 140 170" style="fill:var(--marker)"/>' +
-    '<text x="100" y="150" text-anchor="middle" style="fill:var(--ink)">未闭合折线</text>' +
+    '<path d="M 20 150 L 80 150 L 140 150" style="fill:var(--marker);stroke:var(--ink-2)"/>' +
+    '<text x="80" y="150" text-anchor="middle" style="fill:var(--ink)">退化直线</text>' +
     '</svg>';
   const rSafe = validateSvgMarkup(safePaths);
   assert.equal(rSafe.ok, true, rSafe.errors.join('; '));
   assert.equal(rSafe.gates.svg_highlight_contrast, true);
   assert.equal(rSafe.metrics.highlightInkMismatches, 0);
+
+  // 4b. Non-degenerate unclosed filled <path> (omitting Z) is implicitly closed by SVG browsers and must be rejected
+  const unclosedFilledTriangle =
+    '<svg viewBox="0 0 400 180">' +
+    '<path d="M 20 130 L 140 130 L 140 170" style="fill:var(--marker)"/>' +
+    '<text x="100" y="150" text-anchor="middle" style="fill:var(--ink)">未闭合实心折线</text>' +
+    '</svg>';
+  const rUnclosed = validateSvgMarkup(unclosedFilledTriangle);
+  assert.equal(rUnclosed.ok, false);
+  assert.equal(rUnclosed.gates.svg_highlight_contrast, false);
+  assert.equal(rUnclosed.metrics.highlightInkMismatches, 1);
 
   // 5. Long curved path stays fast due to point cap
   const segs = Array.from({ length: 120 }, (_, i) => `Q ${40 + i * 2} 20 ${42 + i * 2} 80`).join(' ');
@@ -2713,3 +2724,70 @@ test('tokenizeSvg tightens tag boundaries for unescaped < in SVG math and dedupl
   assert.doesNotMatch(failedChecksSection, /<\/p>|不在白名单中的标签|标签不匹配/);
 });
 
+test('validateViewBlock Gate 0b: handles affine matrix determinant scaling, path/polygon backdrops, thin paths, and CSS named colors', () => {
+  const wrap = (svg) => ({ t: 'view', kind: 'draw', title: '暗色画布回归', alt: '暗色画布门禁回归测试', svg });
+
+  const rejectCases = [
+    [
+      'scale(3) white rect covering full canvas (local area 11.2% -> scaled 100%)',
+      '<svg viewBox="0 0 720 220"><rect transform="scale(3)" x="0" y="0" width="240" height="74" fill="#ffffff"/><rect x="40" y="40" width="200" height="80" style="fill:var(--sheet);stroke:var(--rule)"/><text x="140" y="85" text-anchor="middle" font-size="16" style="fill:var(--ink)">标题</text><line x1="240" y1="80" x2="400" y2="80" style="stroke:var(--ink-2)"/></svg>',
+      /硬编码浅色\/白色矩形/,
+    ],
+    [
+      'full-canvas white <path> backdrop',
+      '<svg viewBox="0 0 720 220"><path d="M0 0 H720 V220 H0 Z" fill="#ffffff"/><rect x="40" y="40" width="200" height="80" style="fill:var(--sheet);stroke:var(--rule)"/><text x="140" y="85" text-anchor="middle" font-size="16" style="fill:var(--ink)">标题</text></svg>',
+      /硬编码浅色\/白色路径/,
+    ],
+    [
+      'full-canvas white <polygon> backdrop',
+      '<svg viewBox="0 0 720 220"><polygon points="0,0 720,0 720,220 0,220" fill="#ffffff"/><rect x="40" y="40" width="200" height="80" style="fill:var(--sheet);stroke:var(--rule)"/><text x="140" y="85" text-anchor="middle" font-size="16" style="fill:var(--ink)">标题</text></svg>',
+      /硬编码浅色\/白色多边形/,
+    ],
+    [
+      'wheat rect covering 55% of canvas (20%-59% range via CSS_NAMED_COLORS)',
+      '<svg viewBox="0 0 720 220"><rect x="300" y="1" width="400" height="218" fill="wheat"/><rect x="40" y="40" width="200" height="80" style="fill:var(--sheet);stroke:var(--rule)"/><text x="140" y="85" text-anchor="middle" font-size="16" style="fill:var(--ink)">标题</text><line x1="240" y1="80" x2="290" y2="80" style="stroke:var(--ink-2)"/></svg>',
+      /硬编码浅色\/白色矩形.*wheat/,
+    ],
+    [
+      'lemonchiffon rect covering 37% of canvas (20%-59% range via CSS_NAMED_COLORS)',
+      '<svg viewBox="0 0 720 220"><rect x="420" y="1" width="270" height="218" fill="lemonchiffon"/><rect x="40" y="40" width="200" height="80" style="fill:var(--sheet);stroke:var(--rule)"/><text x="140" y="85" text-anchor="middle" font-size="16" style="fill:var(--ink)">标题</text><line x1="240" y1="80" x2="400" y2="80" style="stroke:var(--ink-2)"/></svg>',
+      /硬编码浅色\/白色矩形.*lemonchiffon/,
+    ],
+  ];
+
+  for (const [name, svg, expectedRe] of rejectCases) {
+    const res = validateViewBlock(wrap(svg));
+    assert.equal(res.ok, false, `${name} should fail validateViewBlock`);
+    assert.equal(res.gates.svg_highlight_contrast, false, `${name} should fail svg_highlight_contrast`);
+    assert.ok(res.errors.some((e) => expectedRe.test(e)), `${name} expected ${expectedRe}, got: ${res.errors.join('; ')}`);
+  }
+
+  const allowCases = [
+    [
+      'scale(0.1) white rect shrunk to 1% area should not be falsely flagged',
+      '<svg viewBox="0 0 720 220"><rect transform="scale(0.1)" x="0" y="0" width="720" height="220" fill="#ffffff"/><rect x="120" y="60" width="200" height="80" style="fill:var(--sheet);stroke:var(--rule)"/><text x="220" y="105" text-anchor="middle" font-size="16" style="fill:var(--ink)">标题</text><line x1="320" y1="100" x2="480" y2="100" style="stroke:var(--ink-2)"/></svg>',
+    ],
+    [
+      'degenerate scale(0) white rect has 0 effective area and must not fall back to det=1',
+      '<svg viewBox="0 0 720 220"><rect transform="scale(0)" x="0" y="0" width="720" height="220" fill="#ffffff"/><rect x="120" y="60" width="200" height="80" style="fill:var(--sheet);stroke:var(--rule)"/><text x="220" y="105" text-anchor="middle" font-size="16" style="fill:var(--ink)">标题</text><line x1="320" y1="100" x2="480" y2="100" style="stroke:var(--ink-2)"/></svg>',
+    ],
+    [
+      'thin diagonal white <path> with 100% bbox but < 5% shoelace area should not be falsely flagged',
+      '<svg viewBox="0 0 720 220"><path d="M0 0 L720 210 L720 220 L0 10 Z" fill="#ffffff"/><rect x="40" y="110" width="200" height="80" style="fill:var(--sheet);stroke:var(--rule)"/><text x="140" y="155" text-anchor="middle" font-size="16" style="fill:var(--ink)">标题</text></svg>',
+    ],
+    [
+      'full-canvas white <path> with low fill-opacity (< 0.5) should remain allowed',
+      '<svg viewBox="0 0 720 220"><path d="M0 0 H720 V220 H0 Z" fill="#ffffff" fill-opacity="0.2"/><rect x="40" y="40" width="200" height="80" style="fill:var(--sheet);stroke:var(--rule)"/><text x="140" y="85" text-anchor="middle" font-size="16" style="fill:var(--ink)">标题</text></svg>',
+    ],
+    [
+      'full-canvas <polygon> with fill="none" should remain allowed',
+      '<svg viewBox="0 0 720 220"><polygon points="0,0 720,0 720,220 0,220" fill="none" style="stroke:var(--rule)"/><rect x="40" y="40" width="200" height="80" style="fill:var(--sheet);stroke:var(--rule)"/><text x="140" y="85" text-anchor="middle" font-size="16" style="fill:var(--ink)">标题</text></svg>',
+    ],
+  ];
+
+  for (const [name, svg] of allowCases) {
+    const res = validateViewBlock(wrap(svg));
+    assert.equal(res.ok, true, `${name} should pass, got: ${res.errors.join('; ')}`);
+    assert.equal(res.gates.svg_highlight_contrast, true, `${name} should pass svg_highlight_contrast`);
+  }
+});

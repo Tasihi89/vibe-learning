@@ -82,10 +82,14 @@ export function createMcpRead({ root, version, profile, topics, dream, qas }) {
       const q = str(query).trim().toLowerCase();
       const from = str(since) ? Date.parse(since) : 0;
       if (Number.isNaN(from)) throw new Refuse('since 要写成 2026-01-31 这样的日期');
-      const all = await Promise.all((await topics()).map(async (t) => ({ ...t, subject: str((await dream(t.slug))?.digest?.subject) })));
-      const hit = all.filter((t) => (!from || Date.parse(t.at) >= from) && (!q || (t.title + ' ' + t.subject + ' ' + (t.course?.name || '')).toLowerCase().includes(q)));
+      const list = (await topics()).filter((t) => !from || Date.parse(t.at) >= from);
+      const withSubject = async (t) => (typeof t.subject === 'string' ? t : { ...t, subject: str((await dream(t.slug))?.digest?.subject) });
+      const hit = q
+        ? (await Promise.all(list.map(withSubject))).filter((t) => (t.title + ' ' + t.subject + ' ' + (t.course?.name || '')).toLowerCase().includes(q))
+        : list;
       if (!hit.length) return '没有符合的项目。';
-      const shown = hit.slice(0, limit || 50);
+      const max = limit || 50;
+      const shown = q ? hit.slice(0, max) : await Promise.all(hit.slice(0, max).map(withSubject));
       return `共 ${hit.length} 个${shown.length < hit.length ? `，先列最近的 ${shown.length} 个` : ''}：\n` + shown.map((t) => `- ${t.slug}｜${cut(t.title, 100)}｜${t.subject || '还没分科'}｜${t.count} 问｜最近 ${when(t.at) || '不清楚'}`).join('\n');
     },
     async read_project({ project, full, page = 1 }) {
