@@ -8,8 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { pickEncoding, variantEtag } from '../access.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pickEncoding, variantEtag, compressBufferAsync, sendCompressed } from '../access.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -53,14 +53,14 @@ function decodeBody(res) {
   return res.raw;
 }
 
-async function startServer(t) {
+async function startServer(t, opts = {}) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vl-compress-')));
   const root = path.join(tmp, 'data');
   const bin = path.join(tmp, 'bin');
   const now = new Date().toISOString();
 
   // 构造超过 1024 B 的首页/画像/问答数据，覆盖各类 JSON 压缩路径
-  const longText = '微积分与线性代数核心直觉：' + '变化率、累积量、特征方向与正交分解。'.repeat(40);
+  const longText = '微积分与线性代数核心直觉：' + '变化率、累积量、特征方向与正交分解。'.repeat(opts.longRepeat ?? 40);
   writeJson(path.join(root, 'learner-profile.json'), {
     v: 2,
     at: now,
@@ -118,7 +118,11 @@ process.stdin.on('end', () => {
 
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
-  const child = spawn(process.execPath, [path.join(REPO, 'serve.mjs'), 'run'], {
+  const nodeArgs = [];
+  if (opts.preload) nodeArgs.push('--import', pathToFileURL(opts.preload).href);
+  nodeArgs.push(path.join(REPO, 'serve.mjs'), 'run');
+  let stderr = '';
+  const child = spawn(process.execPath, nodeArgs, {
     cwd: REPO,
     env: {
       ...process.env,
@@ -127,9 +131,13 @@ process.stdin.on('end', () => {
       VIBE_LEARNING_PORT: String(port),
       VIBE_LEARNING_DREAM: 'off',
       VIBE_LEARNING_AGENT: 'claude',
+      ...(opts.extraEnv || {}),
     },
-    stdio: 'ignore',
+    stdio: opts.captureStderr ? ['ignore', 'ignore', 'pipe'] : 'ignore',
   });
+  if (opts.captureStderr && child.stderr) {
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  }
   t.after(async () => {
     child.kill('SIGTERM');
     await Promise.race([new Promise((r) => child.once('exit', r)), sleep(2000).then(() => child.kill('SIGKILL'))]);
@@ -143,7 +151,7 @@ process.stdin.on('end', () => {
     assert.ok(i < 100, 'serve.mjs did not start in time');
     await sleep(50);
   }
-  return { port, origin, root, tmp };
+  return { port, origin, root, tmp, getStderr: () => stderr };
 }
 
 test('pickEncoding 与 variantEtag 遵循 RFC 9110 协商规则', () => {
@@ -395,4 +403,286 @@ test('排除项：.woff2 字体与 application/x-ndjson 流式响应不启用压
   const lines = askRes.raw.toString('utf8').trim().split('\n').filter(Boolean);
   assert.ok(lines.length >= 1, 'NDJSON stream returned at least one JSON line');
   for (const line of lines) assert.doesNotThrow(() => JSON.parse(line));
+});
+
+function createZlibSpyPreload(t) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vl-zspy-')));
+  const logFile = path.join(dir, 'zlib.log');
+  const preload = path.join(dir, 'spy.mjs');
+  fs.writeFileSync(preload, `
+import fs from 'node:fs';
+import zlib from 'node:zlib';
+
+const logFile = process.env.VL_ZLIB_LOG;
+const delayMs = Number(process.env.VL_ZLIB_DELAY_MS || 0);
+const failOnceFile = process.env.VL_ZLIB_FAIL_ONCE_FILE;
+const record = (name) => { if (logFile) fs.appendFileSync(logFile, name + '\\n'); };
+const shouldFailOnce = () => {
+  if (!failOnceFile || !fs.existsSync(failOnceFile)) return false;
+  try { fs.unlinkSync(failOnceFile); return true; } catch { return false; }
+};
+
+const origBr = zlib.brotliCompress;
+const origGz = zlib.gzip;
+const origBrSync = zlib.brotliCompressSync;
+const origGzSync = zlib.gzipSync;
+
+zlib.brotliCompress = function wrappedBr(buf, opts, cb) {
+  record('br');
+  const done = typeof opts === 'function' ? opts : cb;
+  const run = () => {
+    if (shouldFailOnce()) return done(new Error('injected brotli error'));
+    return typeof opts === 'function' ? origBr.call(this, buf, done) : origBr.call(this, buf, opts, done);
+  };
+  if (delayMs > 0) setTimeout(run, delayMs);
+  else run();
+};
+zlib.gzip = function wrappedGz(buf, opts, cb) {
+  record('gzip');
+  const done = typeof opts === 'function' ? opts : cb;
+  const run = () => (typeof opts === 'function' ? origGz.call(this, buf, done) : origGz.call(this, buf, opts, done));
+  if (delayMs > 0) setTimeout(run, delayMs);
+  else run();
+};
+zlib.brotliCompressSync = function wrappedBrSync(...args) {
+  record('brSync');
+  return origBrSync.apply(this, args);
+};
+zlib.gzipSync = function wrappedGzSync(...args) {
+  record('gzipSync');
+  return origGzSync.apply(this, args);
+};
+`);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const readCounts = () => {
+    const counts = { br: 0, gzip: 0, brSync: 0, gzipSync: 0 };
+    if (!fs.existsSync(logFile)) return counts;
+    for (const line of fs.readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean)) {
+      counts[line] = (counts[line] || 0) + 1;
+    }
+    return counts;
+  };
+  const reset = () => { if (fs.existsSync(logFile)) fs.writeFileSync(logFile, ''); };
+  const failOnceFile = path.join(dir, 'fail-once');
+  const armFailOnce = () => fs.writeFileSync(failOnceFile, '1');
+  return { preload, logFile, failOnceFile, armFailOnce, readCounts, reset };
+}
+
+test('compressBufferAsync 与 sendCompressed：HEAD 跳过压缩、小载荷直出、大载荷异步压缩', async () => {
+  const payload = Buffer.from('异步压缩单元测试数据：'.repeat(200), 'utf8');
+  const brBuf = await compressBufferAsync(payload, 'br');
+  const gzBuf = await compressBufferAsync(payload, 'gzip');
+  assert.deepEqual(zlib.brotliDecompressSync(brBuf), payload);
+  assert.deepEqual(zlib.gunzipSync(gzBuf), payload);
+  assert.strictEqual(await compressBufferAsync(payload, ''), payload);
+
+  // HEAD 请求同步返回、不触发压缩、保留 Vary 与 Content-Encoding 且不设 Content-Length
+  let headCode = 0;
+  let headHeaders = null;
+  let headEnded = false;
+  let headBody;
+  const headRes = {
+    req: { method: 'HEAD', headers: { 'accept-encoding': 'br, gzip' } },
+    destroyed: false,
+    writableEnded: false,
+    headersSent: false,
+    writeHead(code, h) { headCode = code; headHeaders = h; this.headersSent = true; },
+    end(b) { headEnded = true; headBody = b; this.writableEnded = true; },
+  };
+  const headRet = sendCompressed(headRes, 200, { 'Content-Type': 'text/html; charset=utf-8' }, payload);
+  assert.equal(headRet, undefined, 'HEAD returns synchronously without Promise');
+  assert.equal(headCode, 200);
+  assert.equal(headEnded, true);
+  assert.equal(headBody, undefined);
+  assert.equal(headHeaders.Vary, 'Accept-Encoding');
+  assert.equal(headHeaders['Content-Encoding'], 'br');
+  assert.equal(headHeaders['Content-Length'], undefined);
+
+  // 客户端在压缩完成前已断开：不调用 writeHead/end，不抛异常
+  let wroteAfterDestroy = false;
+  const destroyedRes = {
+    req: { method: 'GET', headers: { 'accept-encoding': 'br' } },
+    destroyed: false,
+    writableEnded: false,
+    headersSent: false,
+    writeHead() { wroteAfterDestroy = true; },
+    end() { wroteAfterDestroy = true; },
+  };
+  const pending = sendCompressed(destroyedRes, 200, { 'Content-Type': 'text/plain' }, payload);
+  assert.ok(pending && typeof pending.then === 'function', 'async compression returns Promise');
+  destroyedRes.destroyed = true;
+  await pending;
+  assert.equal(wroteAfterDestroy, false, 'does not write to destroyed response');
+});
+
+test('HEAD 请求不触发压缩且响应头正确', async (t) => {
+  const spy = createZlibSpyPreload(t);
+  const s = await startServer(t, {
+    preload: spy.preload,
+    extraEnv: { VL_ZLIB_LOG: spy.logFile },
+  });
+  spy.reset();
+
+  const res = await sendRaw(s.port, 'HEAD', '/', {
+    Origin: s.origin,
+    'Content-Type': 'application/json',
+    'Accept-Encoding': 'br, gzip',
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.vary, 'Accept-Encoding');
+  assert.equal(res.headers['content-encoding'], 'br');
+  assert.equal(res.headers['content-length'], undefined);
+  assert.equal(res.raw.length, 0);
+
+  const counts = spy.readCounts();
+  assert.equal(counts.br, 0, 'HEAD must not trigger async brotli');
+  assert.equal(counts.gzip, 0, 'HEAD must not trigger async gzip');
+  assert.equal(counts.brSync, 0, 'HEAD must not trigger sync brotli');
+  assert.equal(counts.gzipSync, 0, 'HEAD must not trigger sync gzip');
+});
+
+test('并发冷请求 /api/home 与 /_vendor/vl-svg.js 仅执行一次压缩且返回一致 ETag 与内容', async (t) => {
+  const spy = createZlibSpyPreload(t);
+  const s = await startServer(t, {
+    preload: spy.preload,
+    extraEnv: { VL_ZLIB_LOG: spy.logFile, VL_ZLIB_DELAY_MS: '50' },
+  });
+  spy.reset();
+
+  // 并发冷请求 /api/home（br）
+  const homeResponses = await Promise.all(
+    Array.from({ length: 8 }, () => sendRaw(s.port, 'GET', '/api/home', { 'Accept-Encoding': 'br, gzip' })),
+  );
+  const homeEtags = new Set(homeResponses.map((r) => r.headers.etag));
+  assert.equal(homeEtags.size, 1, 'all concurrent /api/home responses share identical ETag');
+  const firstHomeBody = decodeBody(homeResponses[0]).toString('utf8');
+  for (const r of homeResponses) {
+    assert.equal(r.status, 200);
+    assert.equal(r.headers['content-encoding'], 'br');
+    assert.equal(r.headers.vary, 'Accept-Encoding');
+    assert.equal(decodeBody(r).toString('utf8'), firstHomeBody);
+  }
+  let counts = spy.readCounts();
+  assert.equal(counts.br, 1, `expected single-flight /api/home br compression count=1, got ${counts.br}`);
+  assert.equal(counts.brSync, 0);
+  assert.equal(counts.gzipSync, 0);
+
+  // 并发冷请求 /_vendor/vl-svg.js（br + gzip 分别去重）
+  spy.reset();
+  const diskBytes = fs.readFileSync(path.join(REPO, 'vendor', 'vl-svg.js'));
+  const [vendorBr, vendorGz] = await Promise.all([
+    Promise.all(Array.from({ length: 8 }, () => sendRaw(s.port, 'GET', '/_vendor/vl-svg.js', { 'Accept-Encoding': 'br, gzip' }))),
+    Promise.all(Array.from({ length: 8 }, () => sendRaw(s.port, 'GET', '/_vendor/vl-svg.js', { 'Accept-Encoding': 'gzip' }))),
+  ]);
+  const brEtags = new Set(vendorBr.map((r) => r.headers.etag));
+  const gzEtags = new Set(vendorGz.map((r) => r.headers.etag));
+  assert.equal(brEtags.size, 1, 'all concurrent /_vendor/vl-svg.js br responses share ETag');
+  assert.equal(gzEtags.size, 1, 'all concurrent /_vendor/vl-svg.js gzip responses share ETag');
+  for (const r of vendorBr) {
+    assert.equal(r.status, 200);
+    assert.equal(r.headers['content-encoding'], 'br');
+    assert.deepEqual(decodeBody(r), diskBytes);
+  }
+  for (const r of vendorGz) {
+    assert.equal(r.status, 200);
+    assert.equal(r.headers['content-encoding'], 'gzip');
+    assert.deepEqual(decodeBody(r), diskBytes);
+  }
+  counts = spy.readCounts();
+  assert.equal(counts.br, 1, `expected single-flight vendor br compression count=1, got ${counts.br}`);
+  assert.equal(counts.gzip, 1, `expected single-flight vendor gzip compression count=1, got ${counts.gzip}`);
+  assert.equal(counts.brSync, 0);
+  assert.equal(counts.gzipSync, 0);
+});
+
+test('并发大响应压缩不阻塞轻量 /__vl 探针，且客户端提前断开不抛未捕获异常', async (t) => {
+  const spy = createZlibSpyPreload(t);
+  const s = await startServer(t, {
+    preload: spy.preload,
+    extraEnv: { VL_ZLIB_LOG: spy.logFile, VL_ZLIB_DELAY_MS: '80' },
+    longRepeat: 250,
+    captureStderr: true,
+  });
+  spy.reset();
+
+  // 1. 并发发起大 HTML/JSON 压缩请求的同时探测 /__vl
+  const heavy = [
+    sendRaw(s.port, 'GET', '/t1/', { 'Accept-Encoding': 'br, gzip' }),
+    sendRaw(s.port, 'GET', '/t1/', { 'Accept-Encoding': 'br, gzip' }),
+    sendRaw(s.port, 'GET', '/t1/api/col?col=qa', { 'Accept-Encoding': 'br, gzip' }),
+  ];
+  await sleep(10);
+  const probeTimes = [];
+  for (let i = 0; i < 4; i++) {
+    const t0 = performance.now();
+    const p = await sendRaw(s.port, 'GET', '/__vl', { 'Accept-Encoding': 'br, gzip' });
+    probeTimes.push(performance.now() - t0);
+    assert.equal(p.status, 200);
+    assert.equal(p.headers['content-encoding'], undefined);
+  }
+  const heavyRes = await Promise.all(heavy);
+  for (const r of heavyRes) {
+    assert.equal(r.status, 200);
+    assert.equal(r.headers['content-encoding'], 'br');
+  }
+  const maxProbeMs = Math.max(...probeTimes);
+  assert.ok(maxProbeMs < 60, `expected /__vl probes to stay non-blocked (< 60ms), got max ${maxProbeMs.toFixed(1)}ms`);
+
+  // 2. 客户端在异步压缩进行中提前断开连接，服务端不抛未捕获异常且仍可正常响应
+  await new Promise((resolve) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: s.port,
+      method: 'GET',
+      path: '/t1/',
+      headers: { Host: `127.0.0.1:${s.port}`, 'Accept-Encoding': 'br, gzip' },
+    });
+    req.on('error', () => { /* expected ECONNRESET after client destroy */ });
+    req.end();
+    setTimeout(() => {
+      req.destroy();
+      resolve();
+    }, 15);
+  });
+  await sleep(120);
+  const after = await sendRaw(s.port, 'GET', '/__vl');
+  assert.equal(after.status, 200);
+  assert.equal(s.getStderr(), '', `expected no uncaught errors on stderr, got: ${s.getStderr()}`);
+  const counts = spy.readCounts();
+  assert.equal(counts.brSync, 0, 'no sync brotli used');
+  assert.equal(counts.gzipSync, 0, 'no sync gzip used');
+});
+
+test('压缩失败时降级返回未压缩响应且单飞缓存槽位可恢复', async (t) => {
+  const spy = createZlibSpyPreload(t);
+  const s = await startServer(t, {
+    preload: spy.preload,
+    extraEnv: { VL_ZLIB_LOG: spy.logFile, VL_ZLIB_FAIL_ONCE_FILE: spy.failOnceFile },
+    captureStderr: true,
+  });
+  spy.reset();
+
+  // 1. sendCompressed 降级兜底：返回未压缩响应且不设 Content-Encoding
+  spy.armFailOnce();
+  const pageFallback = await sendRaw(s.port, 'GET', '/t1/', { 'Accept-Encoding': 'br, gzip' });
+  assert.equal(pageFallback.status, 200);
+  assert.equal(pageFallback.headers['content-encoding'], undefined, 'fallback omits Content-Encoding');
+  assert.equal(pageFallback.headers.vary, 'Accept-Encoding');
+  assert.equal(Number(pageFallback.headers['content-length']), pageFallback.raw.length);
+  assert.match(pageFallback.raw.toString('utf8'), /<!DOCTYPE html>/i);
+
+  // 2. sendJsonSnapshot 单飞失败后清除 brPromise，下一次请求恢复正常压缩
+  spy.armFailOnce();
+  const homeFallback = await sendRaw(s.port, 'GET', '/api/home', { 'Accept-Encoding': 'br, gzip' });
+  assert.equal(homeFallback.status, 200);
+  assert.equal(homeFallback.headers['content-encoding'], undefined, 'snapshot fallback omits Content-Encoding');
+  assert.ok(!homeFallback.headers.etag.endsWith('-br"'), 'snapshot fallback uses uncompressed ETag');
+  const parsedFallback = JSON.parse(homeFallback.raw.toString('utf8'));
+
+  const homeRecovered = await sendRaw(s.port, 'GET', '/api/home', { 'Accept-Encoding': 'br, gzip' });
+  assert.equal(homeRecovered.status, 200);
+  assert.equal(homeRecovered.headers['content-encoding'], 'br', 'next request recovers brotli compression');
+  assert.ok(homeRecovered.headers.etag.endsWith('-br"'));
+  assert.deepEqual(JSON.parse(decodeBody(homeRecovered).toString('utf8')), parsedFallback);
+  assert.equal(s.getStderr(), '', `expected no unhandled rejection on stderr, got: ${s.getStderr()}`);
 });
