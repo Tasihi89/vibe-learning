@@ -234,6 +234,14 @@
     return [{ type: 'text', raw: String(text == null ? '' : text), start: 0, end: String(text == null ? '' : text).length }];
   }
 
+  function unescapeDollarText(s) {
+    const m = VLM();
+    if (m && typeof m.unescapeDollarText === 'function') return m.unescapeDollarText(s);
+    const str = String(s == null ? '' : s);
+    if (str.indexOf('\\$') < 0) return str;
+    return str.replace(/(\\+)\$/g, (full, bs) => ((bs.length & 1) === 1 ? bs.slice(0, -1) + '$' : full));
+  }
+
   function renderKatex(tex, { displayMode = false, stripDelims = false, context = '' } = {}) {
     if (!window.katex) return null;
     const src = texFix(stripDelims ? stripMathDelims(tex) : String(tex == null ? '' : tex)).trim();
@@ -306,9 +314,27 @@
 
   function inlineMathHTML(t, context = 'inline') {
     const raw = String(t == null ? '' : t);
+    if (!raw) return '';
     if (!window.katex) return esc(raw);
-    const { text, box } = mathOut(raw, { preserveCode: false, allowDisplay: false, context });
-    return mathIn(esc(text), box);
+    const opts = context && typeof context === 'object' ? context : null;
+    const ctx = opts ? (opts.context || 'inline') : context;
+    const preserveCode = opts ? opts.preserveCode !== false : true;
+    const tokens = scanMath(raw, { preserveCode });
+    if (!tokens.some((tk) => tk.type === 'math')) {
+      if (raw.indexOf('\\$') < 0) return esc(raw);
+      return tokens.map((tk) => esc(tk.type === 'text' ? unescapeDollarText(tk.raw) : tk.raw)).join('');
+    }
+    let out = '';
+    for (let i = 0; i < tokens.length; i++) {
+      const tk = tokens[i];
+      if (tk.type !== 'math') {
+        out += esc(tk.type === 'text' ? unescapeDollarText(tk.raw) : tk.raw);
+        continue;
+      }
+      const h = renderKatex(tk.tex, { displayMode: false, context: ctx });
+      out += h != null ? h : ('<code class="math-fallback">' + esc(texFix(tk.tex).trim() || tk.raw) + '</code>');
+    }
+    return out;
   }
 
   function parseSvgLen(val, fs, rootFs) {
