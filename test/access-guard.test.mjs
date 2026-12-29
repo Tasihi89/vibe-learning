@@ -820,5 +820,10 @@ test('动态注册按来源 IP 隔离待授权记录：单 IP 刷注册不驱逐
   const afterPurge = JSON.parse(fs.readFileSync(file, 'utf8')).clients.map((c) => c.id);
   assert.ok(!afterPurge.includes(legit.client_id), '新注册时自动清理已过期的待授权记录');
   assert.ok(afterPurge.includes(authed.client_id), '清理过期记录时不删除已换取令牌的客户端');
+
+  // 作废以后，应用还拿原来的 Client ID 回来重连
+  fs.writeFileSync(path.join(root, 'mcp-grants.json'), JSON.stringify({ grants: [] }));
+  assert.equal((await reg({ 'CF-Connecting-IP': '203.0.113.52' })).code, 201);
+  assert.equal(await ac.works((await ac.connect()).access_token), 200, '连过的客户端作废后隔几天还能重连');
 });
 

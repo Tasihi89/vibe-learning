@@ -441,7 +441,15 @@ function createRegistered(file, inUse) {
     writePrivate(file, { clients });
     return { id, secret };
   };
-  return { get, register };
+  // 换到过通行证就不再按时间过期：作废、换密码或很久没用以后，应用还会拿原来的 Client ID 回来重连
+  const keep = (id) => {
+    const clients = read();
+    const c = clients.find((x) => x.id === id);
+    if (!c || !('exp' in c)) return;
+    delete c.exp;
+    writePrivate(file, { clients });
+  };
+  return { get, register, keep };
 }
 
 // root 数据目录，here 代码目录；json(res, code, 对象) 回一个 JSON；agentKind() 现在用哪个 AI
@@ -624,6 +632,7 @@ export function createAccess({ root, port, here, json, agentKind }) {
     if (!fresh || only(p, 'redirect_uri') !== c.redirect || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) || proof !== c.challenge) return json(res, 400, { error: 'invalid_grant' });
     const g = grants.create(mark, app.id);
     c.grant = g.id;
+    registered.keep(app.id);
     send(g.tokens);
   }
   // 应用自己来注册（Gemini 只走这条）。只收 Google 的回调，按来源 IP 每分钟最多 10 个，并设全局保护上限
