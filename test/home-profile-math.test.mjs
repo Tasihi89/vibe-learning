@@ -20,6 +20,21 @@ function loadUmd(file) {
 }
 const VLMath = loadUmd(path.join(REPO, 'vendor', 'vl-math.js'));
 const katex = loadUmd(path.join(REPO, 'vendor', 'katex', 'katex.min.js'));
+function loadVLSvg() {
+  const ctx = {
+    window: { VLMath, katex, addEventListener: () => {} },
+    document: {},
+    setTimeout,
+    clearTimeout,
+    console,
+  };
+  ctx.globalThis = ctx;
+  ctx.self = ctx;
+  const file = path.join(REPO, 'vendor', 'vl-svg.js');
+  vm.runInNewContext(fs.readFileSync(file, 'utf8'), ctx, { filename: file });
+  return ctx.window.VLSvg;
+}
+const VLSvg = loadVLSvg();
 const CHROME = process.env.CHROME || [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/usr/bin/google-chrome',
@@ -73,6 +88,51 @@ test('VLMath.inlineMathHTML 渲染行内公式、强制 displayMode: false 并�
   const noKatex = VLMath.inlineMathHTML('标题 $E = mc^2$ <img src=x onerror=alert(1)>');
   assert.doesNotMatch(noKatex, /class="katex"/);
   assert.equal(noKatex, '标题 $E = mc^2$ &lt;img src=x onerror=alert(1)&gt;');
+});
+
+test('VLMath.inlineMathHTML 与 VLSvg.inlineMathHTML 在货币混排、\\$ 去转义、行内代码保护与 align 环境上行为一致', () => {
+  const renderers = [
+    ['VLMath.inlineMathHTML', (s) => VLMath.inlineMathHTML(s, { katex })],
+    ['VLSvg.inlineMathHTML', (s) => VLSvg.inlineMathHTML(s)],
+  ];
+
+  for (const [name, render] of renderers) {
+    // 1. 美元金额 + 中文 + 行内公式：不吞中文正文，仅渲染 $x$
+    const curMath = render('成本$100，利润$x$');
+    assert.ok(curMath.includes('成本$100，利润'), `${name} 应完整保留「成本$100，利润」`);
+    assert.match(curMath, /class="katex"/, `${name} 应渲染 $x$`);
+    assert.doesNotMatch(curMath, /math-fallback|katex-error/, `${name} 不应降级或报错`);
+
+    // 2. 美元金额 + 百分比 + 中文 + 行内公式：不因 % 吞字
+    const pctMath = render('成本$100，折扣20%后$x$');
+    assert.ok(pctMath.includes('成本$100，折扣20%后'), `${name} 应完整保留「成本$100，折扣20%后」`);
+    assert.match(pctMath, /class="katex"/, `${name} 应渲染 $x$`);
+
+    // 3. 转义 \$ 去转义（含无公式快速返回路径、偶数反斜杠保持、行内代码内 \$ 保持）
+    assert.equal(render('价格 \\$100'), '价格 $100', `${name} 无公式路径应还原 \\$100`);
+    assert.equal(render('双反斜杠 \\\\$100 与三反斜杠 \\\\\\$200'), '双反斜杠 \\\\$100 与三反斜杠 \\\\$200', `${name} 仅还原未被前导反斜杠抵消的 \\$`);
+    assert.equal(render('价格 \\$100，代码 `\\$200`'), '价格 $100，代码 `\\$200`', `${name} 行内代码内的 \\$ 不应去转义`);
+
+    // 4. 默认开启行内代码保护：反引号内 `$x$` 保持纯代码文本
+    const codeOnly = render('代码 `$x$` 保持原样');
+    assert.doesNotMatch(codeOnly, /class="katex"/, `${name} 不应渲染反引号内的 $x$`);
+    assert.equal(codeOnly, '代码 `$x$` 保持原样');
+
+    // 5. 混合场景：\$100 + `$x$` + align 环境
+    const combined = render('价格 \\$100，代码 `$x$`，对齐 $$\\begin{align}a &= 1\\\\ b &= 2\\end{align}$$');
+    assert.ok(combined.includes('价格 $100，代码 `$x$`，对齐 '), `${name} 应输出 $100 并保留反引号代码字面量`);
+    assert.match(combined, /class="katex-display"/, `${name} 应对 align 提升为 displayMode: true`);
+    assert.doesNotMatch(combined, /math-fallback|katex-error/, `${name} 的 align 不应落入 math-fallback`);
+
+    // 6. 普通 $$...$$ 仍维持行内模式，不产生 .katex-display
+    const plainDisp = render('勾股定理 $$a^2 + b^2 = c^2$$');
+    assert.match(plainDisp, /class="katex"/, `${name} 应渲染普通 $$...$$`);
+    assert.doesNotMatch(plainDisp, /katex-display/, `${name} 普通 $$...$$ 不得产生 .katex-display`);
+  }
+
+  // 显式传 preserveCode: false 时仍允许关闭代码保护
+  const codeDisabled = VLMath.inlineMathHTML('代码 `$x$`', { katex, preserveCode: false });
+  assert.match(codeDisabled, /class="katex"/);
 });
 
 test('VLMath.inlineMathHTML 严格转义 XSS 载荷且不注入可执行标签', () => {
