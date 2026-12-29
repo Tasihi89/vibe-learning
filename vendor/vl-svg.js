@@ -242,13 +242,13 @@
     return str.replace(/(\\+)\$/g, (full, bs) => ((bs.length & 1) === 1 ? bs.slice(0, -1) + '$' : full));
   }
 
-  function renderKatex(tex, { displayMode = false, stripDelims = false, context = '' } = {}) {
+  function renderKatex(tex, { displayMode = false, allowDisplay = true, stripDelims = false, context = '' } = {}) {
     if (!window.katex) return null;
     const src = texFix(stripDelims ? stripMathDelims(tex) : String(tex == null ? '' : tex)).trim();
     if (!src) return null;
     const m = VLM();
     const dispRe = (m && m.DISPLAY_ENV_RE) || FALLBACK_DISPLAY_ENV_RE;
-    const effectiveDisplay = Boolean(displayMode) || dispRe.test(src);
+    const effectiveDisplay = allowDisplay ? (Boolean(displayMode) || dispRe.test(src)) : false;
     try {
       return window.katex.renderToString(src, {
         throwOnError: true,
@@ -299,7 +299,7 @@
         out += tk.raw;
         continue;
       }
-      const h = renderKatex(tk.tex, { displayMode: allowDisplay && tk.display, context });
+      const h = renderKatex(tk.tex, { displayMode: allowDisplay && tk.display, allowDisplay, context });
       // 解析失败时降级为等宽代码片段，绝不输出红色 .katex-error 或泄漏 VLMATHx0x 占位符
       const html = h != null ? h : ('<code class="math-fallback">' + esc(texFix(tk.tex).trim() || tk.raw) + '</code>');
       box.push(html);
@@ -319,6 +319,7 @@
     const opts = context && typeof context === 'object' ? context : null;
     const ctx = opts ? (opts.context || 'inline') : context;
     const preserveCode = opts ? opts.preserveCode !== false : true;
+    const allowDisplay = opts ? opts.allowDisplay !== false : true;
     const tokens = scanMath(raw, { preserveCode });
     if (!tokens.some((tk) => tk.type === 'math')) {
       if (raw.indexOf('\\$') < 0) return esc(raw);
@@ -331,7 +332,7 @@
         out += esc(tk.type === 'text' ? unescapeDollarText(tk.raw) : tk.raw);
         continue;
       }
-      const h = renderKatex(tk.tex, { displayMode: false, context: ctx });
+      const h = renderKatex(tk.tex, { displayMode: false, allowDisplay, context: ctx });
       out += h != null ? h : ('<code class="math-fallback">' + esc(texFix(tk.tex).trim() || tk.raw) + '</code>');
     }
     return out;
