@@ -14,7 +14,8 @@
 {"t":"text","md":"可选：一句「所以，如果…就会…」。"}
 
 - 有先后过程或元素 >4 个用 `steps`；单关系、2–4 个元素用 `draw`。
-- 首句即答案，正文总计 ≤4 句（不含 `steps[].md`），不复述图内内容。
+- 常规问答首句即答案，正文总计 ≤4 句（不含 `steps[].md`），不复述图内内容。
+- **图简文详（深度细说）**：当学习者明确要求「细说」「详细」「展开」「深入」「举例说明」「拆解」或「一步步讲」时，保持 SVG 节点短标签（单 `<text>` ≤16 字、整图 ≤120 字）与 `<g data-say>`（每页 ≤40 字）不变，但解除「正文总计 ≤4 句」与「少讲几样」的刚性截断：把详细机理与分步过程写进图外 `steps[].md`（`.st-frame`）和正文 `text`，完整案例拆解或深入对比可用 `fold` 块承载（格式同下文 `fold`，可省略 `kind`）。
 - 真术语**加粗**并跟一句大白话；比喻只辅助，不替代术语。
 - 公式写 `$…$`（JSON 双反斜杠，公式里的 `%` 必须转义为 `\%`）；不确定直说，不编造。
 - 仅问本机情况时读其文件并入图；绝不输出密钥、密码、UUID、公钥、服务器地址。
@@ -32,20 +33,15 @@
 
 ## 一步步翻（steps）
 只画一张完整图，每页揭示一个视觉变化（3–7 页，`steps` 写在 `svg` 前）。
-- **每页一句话**：按下文「话写在图里」写进 `<g data-say>`（`steps[].say` 放同一句纯文字），或写在 `steps[].md`（渲染在图上方 `.st-frame`），二选一。每页一句短话，最多两句短句、合计 ≤40 字；首次真术语**加粗**。**不要**在 SVG 内堆段落：一页的 `data-say` 写成多句说明、超过 40 字，就是段落。
+- **每页一句话**：按下文「话写在图里」写进 `<g data-say>`（`steps[].say` 放同一句纯文字），或写在 `steps[].md`（渲染在图上方 `.st-frame`），二选一。常规每页一句短话（最多两句短句、合计 ≤40 字）；首次真术语**加粗**。**不要**在 SVG 内堆段落：`data-say` 每页硬上限 40 字；深度细说时把详细讲解写进图外 `steps[].md`。
 - **SVG 图形+短标签**（加上每页那一句 `data-say` 话）：用 `data-step='2'`（第 2 页起常驻）或 `data-step='2-3'`（仅第 2–3 页）控制显现；可用仅当页可见的黄色高亮框（`data-step='2-2'`）；不写「第 1 步」编号。
 
 ## 标准示例
 
-- svg 是一个完整的 `<svg>`，写 viewBox，不写 width、height。正文里宽 720（`viewBox="0 0 720 高"`），高度按需要，一般 240 到 520；四周留出至少 12～16 的安全边距，避免图形和文字贴边或超出 viewBox。
-- 字号：标签 15 到 16，小注 14，标题性的大字 18，最小不要低于 13（桌面端图宽受容器 100% 限幅以保证零横向溢出，必须守住 ≥13px 下限才能在缩放后保持 ≥11px 可读；手机等窄屏上页面会按最小字号保证缩放后不低于 11px，图太宽时在图框内横向滚动）。中文一个字宽约等于字号，提前算好位置：字不压字、不压线、不出边界，框要比里面的字宽。
-- SVG 不会自动换行，换行用几个 `<text>` 或 `<tspan>`。
-- 图里公式也写 `$…$`；带公式的 `<text>` 只放一行、多留位置，不要把单个公式拆分在多个 `<tspan>` 中；SVG 数学式里的小于号 `<` 必须转义为 `&lt;`（例如 `$0 &lt; p &lt; 1$`）。
-- 页面自己有底色，明暗会切换：不要给整张图铺底（白底矩形、`<svg>` 上的 `background` 都不要）。
-- 颜色用页面的语义色变量写在 `style` 里（如 `style="fill:var(--accent-soft);stroke:var(--accent)"`），所有带文字图形**严禁**硬编码色值（hex/`rgb()`/`rgba()`）、`color-mix(...)` 或渐变（`url(#...)`）填充。推荐文字框底色：`--paper`/`--sheet`/`--code-bg`/`--accent-soft`/`--ok-soft` 配 `--ink`（不写颜色的字默认 `--ink`）；`fill:var(--marker)` 必须显式设 `fill:var(--marker-ink)`；`fill:var(--accent)` 必须显式设 `fill:var(--accent-ink)`。`--r-causes`（橙）、`--ok`（绿）、`--r-contrast`（红）仅限描边、箭头或文字本身，不可作实心文字框底色。
-- 箭头用 `<marker>`，id 随便起，页面会自动改名，不会和别的图冲突。
-- 严禁 `<script>`、`<style>`、`<image>`、`<foreignObject>`、`<a>`、`<iframe>`、`<use>`、`<set>`、`<discard>`、`<mpath>`、外部链接、内联事件属性（`on*`），会被拦截或清除。
-- svg 不要超过 12KB（一步步翻的那张也是）。
+补充细节（其余同上节）：
+- 四周留 12～16 安全边距；最小字号 ≥13px（保证桌面 100% 限宽与窄屏缩放后 ≥11px 可读）；中文一字宽约等于字号，框要比字宽。
+- 图内公式 `$…$` 单行留宽，不拆进多个 `<tspan>`，小于号写 `&lt;`（如 `$0 &lt; p &lt; 1$`）。
+- 页面明暗会切换，不要给整张图铺底（白底矩形、`<svg>` 的 `background` 都不要）；`<marker>` id 随意，页面会自动加前缀防冲突。
 
 **1. 空间状态对比（draw）**
 {"t":"view","kind":"draw","title":"缓存命中与未命中对比","alt":"左右对比：命中走短路径返回，未命中穿透数据库并回填","svg":"<svg viewBox='0 0 720 220'><defs><marker id='a' viewBox='0 0 10 10' refX='8' refY='5' markerWidth='6' markerHeight='6' orient='auto'><path d='M0 1L8 5L0 9z' style='fill:var(--ink-2)'/></marker></defs><rect x='20' y='16' width='325' height='188' rx='10' style='fill:var(--paper);stroke:var(--rule)'/><text x='38' y='44' font-size='16' font-weight='bold' style='fill:var(--ok)'>缓存命中（快）</text><rect x='40' y='84' width='88' height='44' rx='8' style='fill:var(--sheet);stroke:var(--ink-3)'/><text x='84' y='111' text-anchor='middle' font-size='15' style='fill:var(--ink)'>请求</text><rect x='198' y='84' width='120' height='44' rx='8' style='fill:var(--accent-soft);stroke:var(--accent);stroke-width:2'/><text x='258' y='111' text-anchor='middle' font-size='15' font-weight='bold' style='fill:var(--ink)'>缓存 Cache</text><line x1='128' y1='99' x2='194' y2='99' stroke-width='2' marker-end='url(#a)' style='stroke:var(--ink-2)'/><line x1='198' y1='116' x2='132' y2='116' stroke-width='2' marker-end='url(#a)' style='stroke:var(--ok)'/><text x='163' y='148' text-anchor='middle' font-size='13' style='fill:var(--ok)'>直接返回</text><rect x='375' y='16' width='325' height='188' rx='10' style='fill:var(--paper);stroke:var(--rule)'/><text x='393' y='44' font-size='16' font-weight='bold' style='fill:var(--r-contrast)'>缓存未命中（慢）</text><rect x='392' y='84' width='74' height='44' rx='8' style='fill:var(--sheet);stroke:var(--ink-3)'/><text x='429' y='111' text-anchor='middle' font-size='15' style='fill:var(--ink)'>请求</text><rect x='498' y='84' width='76' height='44' rx='8' style='fill:var(--code-bg);stroke:var(--ink-3)'/><text x='536' y='111' text-anchor='middle' font-size='15' style='fill:var(--ink)'>缓存</text><rect x='606' y='84' width='78' height='44' rx='8' style='fill:var(--marker);stroke:var(--r-causes);stroke-width:2'/><text x='645' y='111' text-anchor='middle' font-size='15' font-weight='bold' style='fill:var(--marker-ink)'>数据库</text><line x1='466' y1='106' x2='494' y2='106' stroke-width='2' marker-end='url(#a)' style='stroke:var(--ink-2)'/><line x1='574' y1='106' x2='602' y2='106' stroke-width='2' marker-end='url(#a)' style='stroke:var(--r-contrast)'/><path d='M645 128V166H536V132' fill='none' stroke-width='2' stroke-dasharray='5 4' marker-end='url(#a)' style='stroke:var(--accent)'/><text x='591' y='186' text-anchor='middle' font-size='13' style='fill:var(--accent)'>回填缓存</text></svg>"}
@@ -60,7 +56,7 @@
 - 一页就是一句话说得完的「发生了什么」：一个动作，一个结果（「调用 times(3)，3 填进了 n」）。要用「然后」「同时」「另外」才说得完的，是两个变化，分两页。
 - 为这个变化服务的几样东西一起出来：箭头、它带来的数、被改掉的那一格、新出来的结果，同一页出。也别把一个框、一根箭头单独占一页：拆得太碎，翻起来啰嗦，单独看也看不懂。
 - 新的慢走，熟的快走：第一次见的东西，一个变化一页；前面走过一遍的同一个套路，一页走完，旁边一句点明「和……是同一条规则」。
-- 3 到 7 页。一个变化一页还是更长，说明这次讲得太多：少讲几样，别把几个变化挤进一页。
+- 3 到 7 页。常规问答超过时优先精简，别把几个变化挤进一页；深度细说时把详细机理与案例步骤写进 `steps[].md` 或 `fold` 块。
 
 **话写在图里，挨着那个变化**
 
