@@ -141,11 +141,16 @@ test('eval-live-visual.yml enforces secret-less gate, isolated live-eval, eval s
   assert.match(liveEvalJob, /^\s{4}environment:\s*live-eval\b/m);
   assert.match(liveEvalJob, /pull-requests:\s*write/);
 
-  // eval: summary job, depends on [gate, live-eval], exact always() condition, no environment, no checkout
+  // eval: summary job, depends on [gate, live-eval], !cancelled() guard (no bare always()), no environment, no checkout
   assert.match(evalJob, /^\s{4}needs:\s*\[gate,\s*live-eval\]/m);
   assert.match(
     evalJob,
-    /^\s{4}if:\s*always\(\)\s*&&\s*\(needs\.gate\.result != 'success'\s*\|\|\s*needs\.gate\.outputs\.eligible == 'true'\)/m,
+    /^\s{4}if:\s*\$\{\{\s*!cancelled\(\)\s*&&\s*\(needs\.gate\.result != 'success'\s*\|\|\s*needs\.gate\.outputs\.eligible == 'true'\)\s*\}\}/m,
+  );
+  assert.doesNotMatch(
+    evalJob,
+    /^\s{4}if:\s*(?:\$\{\{\s*)?(?!.*!cancelled\(\)).*\balways\(\)/m,
+    'eval summary job must not use bare always() without !cancelled()',
   );
   assert.doesNotMatch(evalJob, /^\s*environment:/m, 'eval summary job must not declare environment');
   assert.doesNotMatch(evalJob, /actions\/checkout/, 'eval summary job must not checkout PR code');
@@ -373,6 +378,67 @@ test('eval summary job exits with expected status and writes Job Summary', (t) =
   });
   assert.equal(gateFailed.status, 1);
   assert.match(gateFailed.summary, /前置门禁失败/);
+});
+
+test('eval summary job if condition handles all 5 workflow outcome combinations including cancellation', () => {
+  const evalJob = sliceJob(workflowText, 'eval', null);
+  const ifMatch = evalJob.match(/^\s{4}if:\s*(.+)$/m);
+  assert.ok(ifMatch, 'eval job must define an if condition');
+  const expr = ifMatch[1].trim().replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '');
+
+  const evalIf = ({ isCancelled = false, gateResult, eligible = '', liveResult = 'skipped' }) => {
+    const fn = new Function('cancelled', 'always', 'needs', `return Boolean(${expr});`);
+    return fn(
+      () => isCancelled,
+      () => true,
+      {
+        gate: { result: gateResult, outputs: { eligible } },
+        'live-eval': { result: liveResult },
+      },
+    );
+  };
+
+  // 1. gate failed (not cancelled) -> runs eval to fail closed
+  assert.equal(
+    evalIf({ isCancelled: false, gateResult: 'failure', eligible: '', liveResult: 'skipped' }),
+    true,
+  );
+
+  // 2. non-eligible or fork PR (not cancelled) -> skipped, no runner allocated
+  assert.equal(
+    evalIf({ isCancelled: false, gateResult: 'success', eligible: 'false', liveResult: 'skipped' }),
+    false,
+  );
+
+  // 3. non-visual Stitch PR (eligible=true, live-eval skipped, not cancelled) -> runs eval to emit skipped summary (exit 0)
+  assert.equal(
+    evalIf({ isCancelled: false, gateResult: 'success', eligible: 'true', liveResult: 'skipped' }),
+    true,
+  );
+
+  // 4. visual PR / live-eval label / workflow_dispatch / schedule (not cancelled) -> runs eval for both pass and fail
+  assert.equal(
+    evalIf({ isCancelled: false, gateResult: 'success', eligible: 'true', liveResult: 'success' }),
+    true,
+  );
+  assert.equal(
+    evalIf({ isCancelled: false, gateResult: 'success', eligible: 'true', liveResult: 'failure' }),
+    true,
+  );
+
+  // 5. workflow cancelled by concurrency or manually -> never runs eval regardless of gate/live-eval state
+  assert.equal(
+    evalIf({ isCancelled: true, gateResult: 'cancelled', eligible: '', liveResult: 'skipped' }),
+    false,
+  );
+  assert.equal(
+    evalIf({ isCancelled: true, gateResult: 'success', eligible: 'true', liveResult: 'cancelled' }),
+    false,
+  );
+  assert.equal(
+    evalIf({ isCancelled: true, gateResult: 'failure', eligible: '', liveResult: 'skipped' }),
+    false,
+  );
 });
 
 test('stitch-auto-merge.yml remains compatible with gate/live-eval/eval check statuses and docs/ci.md is consistent', () => {
