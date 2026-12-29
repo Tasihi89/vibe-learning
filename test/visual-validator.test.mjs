@@ -1251,7 +1251,7 @@ test('Closed solid <path> highlight contrast: catches violations on polygon/curv
   );
   assert.equal(validateSvgMarkup(goodImplicitCurve).ok, true);
 
-  // 4. Open connector <path>, stroke-only closed <path> (fill:none), semi-transparent closed <path>, and <defs> <path> must NOT false-positive
+  // 4. Open connector <path> (fill:none), stroke-only closed <path> (fill:none), semi-transparent closed <path>, degenerate collinear <path>, and <defs> <path> must NOT false-positive
   const safePaths =
     '<svg viewBox="0 0 600 180">' +
     '<defs><path id="p1" d="M 0 0 H 600 V 180 H 0 Z" style="fill:var(--marker)"/></defs>' +
@@ -1261,13 +1261,24 @@ test('Closed solid <path> highlight contrast: catches violations on polygon/curv
     '<text x="300" y="75" text-anchor="middle" style="fill:var(--ink)">描边框</text>' +
     '<path d="M 380 30 H 500 V 110 H 380 Z" style="fill:var(--accent);fill-opacity:0.2"/>' +
     '<text x="440" y="75" text-anchor="middle" style="fill:var(--ink)">半透明底</text>' +
-    '<path d="M 20 130 L 140 130 L 140 170" style="fill:var(--marker)"/>' +
-    '<text x="100" y="150" text-anchor="middle" style="fill:var(--ink)">未闭合折线</text>' +
+    '<path d="M 20 150 L 80 150 L 140 150" style="fill:var(--marker);stroke:var(--ink-2)"/>' +
+    '<text x="80" y="150" text-anchor="middle" style="fill:var(--ink)">退化直线</text>' +
     '</svg>';
   const rSafe = validateSvgMarkup(safePaths);
   assert.equal(rSafe.ok, true, rSafe.errors.join('; '));
   assert.equal(rSafe.gates.svg_highlight_contrast, true);
   assert.equal(rSafe.metrics.highlightInkMismatches, 0);
+
+  // 4b. Non-degenerate unclosed filled <path> (omitting Z) is implicitly closed by SVG browsers and must be rejected
+  const unclosedFilledTriangle =
+    '<svg viewBox="0 0 400 180">' +
+    '<path d="M 20 130 L 140 130 L 140 170" style="fill:var(--marker)"/>' +
+    '<text x="100" y="150" text-anchor="middle" style="fill:var(--ink)">未闭合实心折线</text>' +
+    '</svg>';
+  const rUnclosed = validateSvgMarkup(unclosedFilledTriangle);
+  assert.equal(rUnclosed.ok, false);
+  assert.equal(rUnclosed.gates.svg_highlight_contrast, false);
+  assert.equal(rUnclosed.metrics.highlightInkMismatches, 1);
 
   // 5. Long curved path stays fast due to point cap
   const segs = Array.from({ length: 120 }, (_, i) => `Q ${40 + i * 2} 20 ${42 + i * 2} 80`).join(' ');

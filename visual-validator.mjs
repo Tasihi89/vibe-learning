@@ -1114,14 +1114,9 @@ function parsePathGeometry(attrs, offset, applyOwnTransform = true) {
     totalPoints++;
   };
 
-  const finalizeSubpath = (explicitClose) => {
+  const finalizeSubpath = () => {
     if (!inSubpath) return;
     inSubpath = false;
-    const implicitlyClosed = curPts.length >= 3 && Math.hypot(curX - startX, curY - startY) <= 1e-3;
-    if (!explicitClose && !implicitlyClosed) {
-      curPts = [];
-      return;
-    }
     const pts = curPts;
     curPts = [];
     if (pts.length >= 2) {
@@ -1964,6 +1959,7 @@ function parseRootBackgroundDecls(attrs) {
 
 function classifyForbiddenFill(fill) {
   if (!fill) return null;
+  if (String(fill).toLowerCase() === 'currentcolor') return null;
   if (/^url\s*\(/i.test(fill)) return `渐变或图案引用 ${fill}`;
   if (/^color-mix\s*\(/i.test(fill)) return `color-mix 表达式 ${fill}`;
   if (fill.startsWith('--')) {
@@ -1992,16 +1988,18 @@ function isPointInTransformedShape(gx, gy, shape) {
 
 function computeDualThemeContrast(visibleStack, textToken, textAlpha = 1) {
   const alpha = Math.min(1, Math.max(0, Number.isFinite(textAlpha) ? textAlpha : 1));
+  const normToken = (tok) => (String(tok || '').toLowerCase() === 'currentcolor' ? '--ink' : tok);
+  const resolvedTextToken = normToken(textToken);
   const out = {};
   for (const mode of ['light', 'dark']) {
     const palette = PARSED_THEME_COLORS[mode];
     let bg = palette['--sheet'];
     for (const sh of visibleStack) {
-      const c = palette[sh.fill];
+      const c = palette[normToken(sh.fill)];
       if (!c) return null;
       bg = compositeSrgbOver(c, bg, sh.fillAlpha);
     }
-    const fgRgba = palette[textToken];
+    const fgRgba = palette[resolvedTextToken];
     if (!fgRgba) return null;
     const effectiveAlpha = fgRgba[3] * alpha;
     const fg = effectiveAlpha < 1 ? compositeSrgbOver(fgRgba, bg, alpha) : fgRgba;
@@ -2063,6 +2061,7 @@ function normalizeFillValue(raw) {
   if (!s) return null;
   const lower = s.toLowerCase();
   if (lower === 'none' || lower === 'transparent') return 'none';
+  if (lower === 'currentcolor') return '--ink';
   const vm = /^var\(\s*(--[a-z0-9-]+)(?:\s*,[^)]+)?\s*\)$/i.exec(s);
   if (vm) return vm[1].toLowerCase();
   return lower;
@@ -2917,7 +2916,17 @@ export function validateSvgMarkup(svg, opts = {}) {
           continue;
         }
         if (seg.x == null || seg.y == null) continue;
-        if (seg.fill === 'none') continue;
+        const segFillAlpha = Number.isFinite(seg.fillAlpha) ? Math.min(1, Math.max(0, seg.fillAlpha)) : 1;
+        if (seg.fill === 'none' || segFillAlpha <= 0) {
+          metrics.highlightInkMismatches++;
+          const invisibleReason = seg.fill === 'none'
+            ? '填充为 none（可能继承自父级 <g fill="none">）'
+            : '有效透明度为 0';
+          highlightViolations.push(
+            `${prefix}文字不可见：文字「${preview}」${invisibleReason}，渲染后完全不可见，请为文字显式设置语义令牌（如 style="fill:var(--ink)"，高亮底色请配 var(--marker-ink)/var(--accent-ink)）`,
+          );
+          continue;
+        }
 
         // 找出覆盖该文字且在其下方绘制的所有可见填充图形（按绘制顺序升序）
         const covering = [];
@@ -2949,7 +2958,6 @@ export function validateSvgMarkup(svg, opts = {}) {
           : seg.fill.startsWith('--')
             ? `var(${seg.fill})`
             : seg.fill;
-        const segFillAlpha = Number.isFinite(seg.fillAlpha) ? Math.min(1, Math.max(0, seg.fillAlpha)) : 1;
         const textAlphaNote = segFillAlpha < 1
           ? `，有效透明度 ${Number(segFillAlpha.toFixed(2))}`
           : '';
