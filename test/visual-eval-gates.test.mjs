@@ -1219,6 +1219,21 @@ test('MEASURE_DARK_CONTRAST headless Chrome CDP: catches dark-mode white SVG roo
       <text x="150" y="86" text-anchor="middle" font-size="16" fill="#E3E8EE">全画布白底</text>
     </svg>
     <svg viewBox="0 0 600 180" width="600" height="180">
+      <path d="M0 0 H600 V180 H0 Z" fill="#ffffff"/>
+      <rect x="40" y="40" width="220" height="80" fill="#161C24"/>
+      <text x="150" y="86" text-anchor="middle" font-size="16" fill="#E3E8EE">路径白底</text>
+    </svg>
+    <svg viewBox="0 0 600 180" width="600" height="180">
+      <polygon points="0,0 600,0 600,180 0,180" fill="#ffffff"/>
+      <rect x="40" y="40" width="220" height="80" fill="#161C24"/>
+      <text x="150" y="86" text-anchor="middle" font-size="16" fill="#E3E8EE">多边形白底</text>
+    </svg>
+    <svg viewBox="0 0 600 180" width="600" height="180">
+      <path d="M0 0 L600 172 L600 180 L0 8 Z" fill="#ffffff"/>
+      <rect x="40" y="80" width="220" height="80" fill="#161C24"/>
+      <text x="150" y="126" text-anchor="middle" font-size="16" fill="#E3E8EE">细斜路径合规</text>
+    </svg>
+    <svg viewBox="0 0 600 180" width="600" height="180">
       <rect x="40" y="40" width="220" height="80" fill="#161C24"/>
       <text x="150" y="86" text-anchor="middle" font-size="16" fill="#E3E8EE">合规暗底</text>
     </svg>
@@ -1269,15 +1284,17 @@ test('MEASURE_DARK_CONTRAST headless Chrome CDP: catches dark-mode white SVG roo
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
   await send('Page.navigate', { url: pathToFileURL(file).href });
   for (let i = 0; i < 40; i++) {
-    if (await evalJs(`document.querySelectorAll('#main svg').length === 3`)) break;
+    if (await evalJs(`document.querySelectorAll('#main svg').length === 6`)) break;
     await new Promise((r) => setTimeout(r, 100));
   }
   await new Promise((r) => setTimeout(r, 150));
 
   const res = JSON.parse(await evalJs(MEASURE_DARK_CONTRAST));
   assert.equal(res.isDark, true);
-  assert.equal(res.violations, 2);
+  assert.equal(res.violations, 4, JSON.stringify(res.issues));
   assert.ok(res.issues.some((x) => x.kind === 'svg-root-bg'), JSON.stringify(res.issues));
-  assert.ok(res.issues.some((x) => x.kind === 'svg-canvas-bg'), JSON.stringify(res.issues));
+  assert.ok(res.issues.some((x) => x.kind === 'svg-canvas-bg' && x.text.includes('矩形')), JSON.stringify(res.issues));
+  assert.ok(res.issues.some((x) => x.kind === 'svg-canvas-bg' && x.text.includes('路径')), JSON.stringify(res.issues));
+  assert.ok(res.issues.some((x) => x.kind === 'svg-canvas-bg' && x.text.includes('多边形')), JSON.stringify(res.issues));
 });
 

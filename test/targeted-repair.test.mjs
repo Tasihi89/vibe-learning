@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { repairAnswer, scanAnswer, buildBlockRepairPrompt, buildMissingViewPrompt, inferExpectedBlockType } from '../answer-repair.mjs';
-import { validateAnswer, telemetryFilePath } from '../visual-validator.mjs';
+import { validateAnswer, parseAnswerObjects, telemetryFilePath } from '../visual-validator.mjs';
 import { resolveThreadRepairContext } from '../serve.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -681,4 +681,157 @@ test('buildBlockRepairPrompt includes strict semantic color token whitelist and 
   assert.ok(p.includes('--r-causes/--ok/--r-contrast'), 'repair prompt restricts bright semantic tokens to stroke/arrow/text');
   assert.ok(p.includes('var(--r-causes)') && p.includes('价值网络'), 'repair prompt forwards specific contrast violation reason');
 });
+
+test('scanAnswer ignores inline LaTeX and code braces while keeping valid, fenced, multiline, adjacent, and truncated NDJSON blocks', () => {
+  // 1. LaTeX 分式纯文本 -> 空 slots
+  const latexProse = '概率的一半写作 $\\frac{1}{2}$，也可以写成 $$\\sum_{i=1}^{n} \\frac{a_i}{b_i}$$。';
+  assert.deepEqual(scanAnswer(latexProse).slots, []);
+
+  // 2. 代码大括号纯文本（行内与独立行） -> 空 slots
+  const inlineCodeProse = '用 JavaScript 写加法函数：function add(a, b) { return a + b; }，调用即可。';
+  assert.deepEqual(scanAnswer(inlineCodeProse).slots, []);
+  const blockCodeProse = '示例函数如下：\nfunction add(a, b)\n{\n  return a + b;\n}\n这样就完成了。';
+  assert.deepEqual(scanAnswer(blockCodeProse).slots, []);
+
+  // 3. 含未闭合行内大括号的纯文本 -> 不会误判为 truncated 槽位
+  const openBraceProse = '在集合表示中常写为 {1, 2, 3 但这里忘闭合了。';
+  assert.deepEqual(scanAnswer(openBraceProse).slots, []);
+
+  // 4. 正常 NDJSON、多行 JSON、Markdown 代码围栏包裹、紧邻 JSON 对象、真正截断的 JSON 块保持兼容
+  const fenced = '```json\n' + JSON.stringify(TEXT1) + '\n' + JSON.stringify(GOOD_VIEW) + '\n```';
+  assert.deepEqual(scanAnswer(fenced).slots.map((s) => s.obj), [TEXT1, GOOD_VIEW]);
+
+  const multiline = '{\n  "t": "text",\n  "md": "多行格式化"\n}\n' + JSON.stringify(GOOD_VIEW);
+  assert.deepEqual(scanAnswer(multiline).slots.map((s) => s.obj), [{ t: 'text', md: '多行格式化' }, GOOD_VIEW]);
+
+  const adjacent = JSON.stringify(TEXT1) + JSON.stringify(GOOD_VIEW);
+  assert.deepEqual(scanAnswer(adjacent).slots.map((s) => s.obj), [TEXT1, GOOD_VIEW]);
+
+  const truncated = JSON.stringify(TEXT1) + '\n{"t":"view","kind":"draw","svg":"<svg viewBox=\'0 0 720 220\'';
+  const truncSlots = scanAnswer(truncated).slots;
+  assert.equal(truncSlots.length, 2);
+  assert.equal(truncSlots[1].truncated, true);
+  assert.equal(truncSlots[1].obj, null);
+});
+
+test('repairAnswer handles plain prose with LaTeX fractions: 1 missing-view call on success, verbatim preservation on failure', async () => {
+  const latexProse = '在二分查找中，每次把区间缩小为原来的 $\\frac{1}{2}$，因此复杂度是 $O(\\log n)$。';
+
+  // 补图成功：仅 1 次 missing 补图调用，完整保留 \frac{1}{2}，且 validation.ok 为 true
+  const metas = [];
+  const rOk = await repairAnswer({
+    text: latexProse,
+    question: '为什么二分查找是 O(log n)？',
+    run: async (_prompt, meta) => {
+      metas.push(meta);
+      return { text: JSON.stringify(GOOD_VIEW) };
+    },
+  });
+  assert.equal(rOk.calls, 1, 'should only make 1 missing-view call');
+  assert.equal(metas[0].target, 'missing');
+  assert.equal(rOk.inserted, 1);
+  assert.equal(rOk.dropped, 0);
+  assert.equal(rOk.changed, true);
+  assert.equal(rOk.validation.ok, true, rOk.validation.errors.join('; '));
+  assert.deepEqual(scanAnswer(rOk.text).slots.map((s) => s.obj), [{ t: 'text', md: latexProse }, GOOD_VIEW]);
+
+  // 补图失败：原文一字不缺，dropped 为 0
+  const rFail = await repairAnswer({
+    text: latexProse,
+    question: '为什么二分查找是 O(log n)？',
+    run: async () => ({ error: 'upstream_error', text: '' }),
+  });
+  assert.equal(rFail.text, latexProse, 'original LaTeX prose must be preserved verbatim');
+  assert.equal(rFail.changed, false);
+  assert.equal(rFail.dropped, 0);
+  assert.equal(rFail.inserted, 0);
+  assert.equal(rFail.validation.ok, false);
+});
+
+test('repairAnswer handles plain prose with code braces: preserves function body on both view success and failure', async () => {
+  const codeProse = '下面是一个简单的加法函数：\n```js\nfunction add(a, b) { return a + b; }\n```\n调用 `add(1, 2)` 返回 `3`。';
+
+  // 补图成功：进入 prose 兜底，仅触发 missing 补图，函数体完整保留
+  const targetsSeen = [];
+  const rOk = await repairAnswer({
+    text: codeProse,
+    question: '怎么写一个加法函数？',
+    run: async (_prompt, meta) => {
+      targetsSeen.push(meta.target);
+      return { text: JSON.stringify(GOOD_VIEW) };
+    },
+  });
+  assert.equal(rOk.calls, 1);
+  assert.deepEqual(targetsSeen, ['missing']);
+  assert.equal(rOk.dropped, 0);
+  assert.equal(rOk.inserted, 1);
+  assert.equal(rOk.validation.ok, true, rOk.validation.errors.join('; '));
+  assert.deepEqual(scanAnswer(rOk.text).slots.map((s) => s.obj), [{ t: 'text', md: codeProse }, GOOD_VIEW]);
+
+  // 补图失败：不删除 { return a + b; }，不原位拼入 JSON，原文完整保留
+  const rFail = await repairAnswer({
+    text: codeProse,
+    question: '怎么写一个加法函数？',
+    run: async () => ({ text: '无法生成图' }),
+  });
+  assert.equal(rFail.text, codeProse, 'code prose must be preserved verbatim when view insertion fails');
+  assert.ok(rFail.text.includes('{ return a + b; }'));
+  assert.equal(rFail.dropped, 0);
+  assert.equal(rFail.changed, false);
+  assert.equal(rFail.validation.ok, false);
+});
+
+test('repairAnswer preserves fixed math in brace-free prose when missing-view insertion fails', async () => {
+  const badMathProse = '这道题的命中率是 $50%$，比随机猜测高很多。';
+  const fixedTextObj = { t: 'text', md: '这道题的命中率是 $50\\%$，比随机猜测高很多。' };
+
+  const r = await repairAnswer({
+    text: badMathProse,
+    question: '命中率怎么算？',
+    requireView: true,
+    run: async (_prompt, meta) => {
+      if (meta.target === 'block') return { text: JSON.stringify(fixedTextObj) };
+      return { error: 'upstream_error', text: '' }; // 补图失败
+    },
+  });
+
+  assert.equal(r.changed, true, 'must keep math repair even when missing-view fails');
+  assert.equal(r.repaired, 1);
+  assert.equal(r.inserted, 0);
+  assert.equal(r.dropped, 0);
+  assert.deepEqual(scanAnswer(r.text).slots.map((s) => s.obj), [fixedTextObj]);
+  assert.ok(r.text.includes('50\\\\%'), 'output should contain escaped percent in LaTeX');
+  assert.equal(r.validation.gates.json_format, true);
+  assert.equal(r.validation.gates.math_syntax, true);
+  assert.equal(r.validation.gates.view_required, false);
+  assert.equal(r.validation.ok, false);
+});
+
+test('validateAnswer and parseAnswerObjects reject non-whitespace residual text outside JSON blocks while allowing code fences', () => {
+  // 在 \frac 中间拼入合法 view JSON 的破坏字符串必须被拒绝
+  const corruptedInFrac = '结果是 $\\frac' + JSON.stringify(GOOD_VIEW) + '$。';
+  const v1 = validateAnswer(corruptedInFrac);
+  assert.equal(v1.ok, false);
+  assert.equal(v1.gates.json_format, false);
+  assert.ok(v1.error.includes('残余文本'), v1.error);
+
+  // 块间或块尾存在非空白残余文本也必须被拒绝
+  const trailingResidual = L(TEXT1, GOOD_VIEW) + '\n残余的普通文本';
+  const v2 = validateAnswer(trailingResidual);
+  assert.equal(v2.ok, false);
+  assert.equal(v2.gates.json_format, false);
+
+  const betweenResidual = JSON.stringify(TEXT1) + '\n夹杂的文字\n' + JSON.stringify(GOOD_VIEW);
+  const v3 = validateAnswer(betweenResidual);
+  assert.equal(v3.ok, false);
+  assert.equal(v3.gates.json_format, false);
+
+  // Markdown 代码围栏包裹的合法 NDJSON 仍正常通过
+  const fencedValid = '```json\n' + L(TEXT1, GOOD_VIEW) + '\n```';
+  const pFenced = parseAnswerObjects(fencedValid);
+  assert.equal(pFenced.ok, true, pFenced.error || '');
+  assert.deepEqual(pFenced.objs, [TEXT1, GOOD_VIEW]);
+  assert.equal(validateAnswer(fencedValid).ok, true);
+});
+
 

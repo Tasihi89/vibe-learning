@@ -452,7 +452,18 @@ export function validateBlockMath(b, opts = {}) {
   return { ok: errors.length === 0, errors };
 }
 
-// 按大括号切出回答里的每个 JSON 对象（与前端 template.html 保持一致）
+// 检查 JSON 块之外的区间是否残留非空白文本（忽略纯空白与可选 Markdown 代码围栏标记）
+function hasNonFenceResidual(segment) {
+  if (!segment) return false;
+  const cleaned = segment
+    .split(/\r?\n/)
+    .filter((line) => !/^[ \t]*```[a-zA-Z0-9_-]*[ \t]*$/.test(line))
+    .join('')
+    .trim();
+  return cleaned.length > 0;
+}
+
+// 按大括号切出回答里的每个 JSON 对象，并拦截块外非空白残余文本
 export function parseAnswerObjects(text) {
   const src = String(text ?? '');
   if (!src.trim()) {
@@ -461,6 +472,7 @@ export function parseAnswerObjects(text) {
   const objs = [];
   let depth = 0;
   let start = -1;
+  let lastEnd = 0;
   let inStr = false;
   let escp = false;
   let n = 0;
@@ -473,8 +485,16 @@ export function parseAnswerObjects(text) {
       continue;
     }
     if (ch === '"') { if (depth > 0) inStr = true; continue; }
-    if (ch === '{') { if (depth === 0) start = i; depth++; }
-    else if (ch === '}' && depth > 0) {
+    if (ch === '{') {
+      if (depth === 0) {
+        if (hasNonFenceResidual(src.slice(lastEnd, i))) {
+          const msg = 'JSON 块外存在非空白残余文本，回答格式被破坏或混入了普通文本';
+          return { ok: false, objs, error: msg, errors: [msg] };
+        }
+        start = i;
+      }
+      depth++;
+    } else if (ch === '}' && depth > 0) {
       depth--;
       if (depth === 0) {
         n++;
@@ -495,6 +515,7 @@ export function parseAnswerObjects(text) {
           return { ok: false, objs, error: msg, errors: [msg] };
         }
         objs.push(o);
+        lastEnd = i + 1;
         start = -1;
       }
     }
@@ -505,6 +526,10 @@ export function parseAnswerObjects(text) {
   }
   if (!objs.length) {
     const msg = '回答里没有一行 JSON（要照回答格式一行一个 JSON 对象）';
+    return { ok: false, objs, error: msg, errors: [msg] };
+  }
+  if (hasNonFenceResidual(src.slice(lastEnd))) {
+    const msg = 'JSON 块外存在非空白残余文本，回答格式被破坏或混入了普通文本';
     return { ok: false, objs, error: msg, errors: [msg] };
   }
   return { ok: true, objs, error: null, errors: [] };
@@ -1375,6 +1400,35 @@ function isPointInShape(x, y, shape) {
   return false;
 }
 
+function computePolygonArea(points) {
+  if (!Array.isArray(points) || points.length < 3) return 0;
+  let area2 = 0;
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    area2 += a.x * b.y - b.x * a.y;
+  }
+  return Math.abs(area2) / 2;
+}
+
+function computeShapeLocalArea(shape) {
+  if (shape.type === 'rect') {
+    return Number.isFinite(shape.area) ? shape.area : (shape.width * shape.height);
+  }
+  if (shape.type === 'polygon') {
+    return computePolygonArea(shape.points);
+  }
+  if (shape.type === 'path') {
+    if (!Array.isArray(shape.subpaths) || shape.subpaths.length === 0) return 0;
+    let total = 0;
+    for (const sp of shape.subpaths) {
+      total += computePolygonArea(sp.points);
+    }
+    return total;
+  }
+  return 0;
+}
+
 const SHAPE_TYPE_LABELS = Object.freeze({
   rect: '矩形',
   circle: '圆形',
@@ -1848,6 +1902,7 @@ function parseHardcodedColorRgba(raw) {
   const s = String(raw ?? '').replace(/\s*!important\s*$/i, '').trim().toLowerCase();
   if (!s) return null;
   if (Object.prototype.hasOwnProperty.call(LIGHT_NAMED_COLORS, s)) return LIGHT_NAMED_COLORS[s];
+  if (Object.prototype.hasOwnProperty.call(CSS_NAMED_COLORS, s)) return parseHardcodedColorRgba(CSS_NAMED_COLORS[s]);
   const hex = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(s);
   if (hex) {
     const h = hex[1];
@@ -2790,16 +2845,23 @@ export function validateSvgMarkup(svg, opts = {}) {
         `${prefix}画布背景不合规：<svg> 根节点禁止设置 ${bgDecl.prop}: ${bgDecl.value}，暗色模式下会产生刺眼白底或色差；请保持 <svg> 画布透明（移除根元素 background / background-color 样式），让图形自然融入页面语义底色`,
       );
     }
-    // 0b. 独立于不透明子卡片切片逻辑，检查全画布及无直属文字的大面积硬编码白底/浅色 <rect>
+    // 0b. 独立于不透明子卡片切片逻辑，检查全画布及无直属文字的大面积硬编码白底/浅色 rect/path/polygon
     const vbArea = metrics.viewBox ? metrics.viewBox.width * metrics.viewBox.height : 0;
     if (vbArea > 0) {
       for (const shape of solidShapes) {
-        if (shape.type !== 'rect' || shape.fillImplicit) continue;
+        if ((shape.type !== 'rect' && shape.type !== 'path' && shape.type !== 'polygon') || shape.fillImplicit) continue;
         const forbidden = classifyForbiddenFill(shape.fill);
         if (!forbidden) continue;
         if (shape.fillAlpha < MIN_SOLID_FILL_OPACITY) continue;
-        const det = shape.matrix ? Math.abs(shape.matrix.a * shape.matrix.d - shape.matrix.b * shape.matrix.c) : 1;
-        const effArea = (shape.area || (shape.width * shape.height)) * (Number.isFinite(det) && det > 0 ? det : 1);
+        let det = 1;
+        if (shape.matrix != null) {
+          if (!Array.isArray(shape.matrix) || shape.matrix.length < 4) continue;
+          det = Math.abs(shape.matrix[0] * shape.matrix[3] - shape.matrix[1] * shape.matrix[2]);
+          if (!Number.isFinite(det) || det <= 0) continue;
+        }
+        const localArea = computeShapeLocalArea(shape);
+        if (!Number.isFinite(localArea) || localArea <= 0) continue;
+        const effArea = localArea * det;
         const areaRatio = effArea / vbArea;
         if (areaRatio < 0.2) continue;
         const parsed = parseHardcodedColorRgba(shape.fill);
@@ -2811,9 +2873,10 @@ export function validateSvgMarkup(svg, opts = {}) {
         const isCanvasForbiddenRect = lum === null && areaRatio >= 0.6;
         if (isLargeWhiteRect || isCanvasLightRect || isCanvasForbiddenRect) {
           metrics.highlightInkMismatches++;
+          const shapeLabel = SHAPE_TYPE_LABELS[shape.type] || '图形';
           const pct = Math.min(100, Math.round(areaRatio * 100));
           highlightViolations.push(
-            `${prefix}画布背景不合规：检测到占画布 ${pct}% 面积的硬编码浅色/白色矩形（${forbidden}），暗色模式下会产生刺眼白底块；请移除铺底白底矩形（保持画布透明），或改用页面语义色令牌（如 style="fill:var(--sheet)" / style="fill:var(--paper)"）`,
+            `${prefix}画布背景不合规：检测到占画布 ${pct}% 面积的硬编码浅色/白色${shapeLabel}（${forbidden}），暗色模式下会产生刺眼白底块；请移除铺底白底${shapeLabel}（保持画布透明），或改用页面语义色令牌（如 style="fill:var(--sheet)" / style="fill:var(--paper)"）`,
           );
         }
       }

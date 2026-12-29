@@ -1254,47 +1254,150 @@
     return restored;
   }
 
-  function resolveBrowserGradientStops(svg, fillStr, visited) {
+  function resolveBrowserGradientStops(svg, fillStr, visited, gradStopCache, csCache, plannedStops) {
     const m = /url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/i.exec(String(fillStr || ''));
     if (!m) return null;
     const id = m[1];
+    if (gradStopCache && gradStopCache.has(id)) return gradStopCache.get(id);
     const seen = visited || new Set();
     if (seen.has(id)) return null;
     seen.add(id);
     const grad = (svg && svg.querySelector && (typeof CSS !== 'undefined' && CSS.escape ? svg.querySelector('#' + CSS.escape(id)) : null)) || document.getElementById(id);
-    if (!grad) return null;
+    if (!grad) {
+      if (gradStopCache) gradStopCache.set(id, null);
+      return null;
+    }
     const stops = grad.querySelectorAll('stop');
     if (stops.length) {
       const out = [];
       stops.forEach((st) => {
-        const cs = getComputedStyle(st);
-        const c = parseCssRgba(cs.stopColor || st.getAttribute('stop-color') || '#000000');
+        let cs = csCache && csCache.get(st);
+        if (!cs) {
+          cs = getComputedStyle(st);
+          if (csCache) csCache.set(st, cs);
+        }
+        const planned = plannedStops && plannedStops.get(st);
+        const c = planned || parseCssRgba(cs.stopColor || st.getAttribute('stop-color') || '#000000');
         const op = parseFloat(cs.stopOpacity);
         if (c) out.push({ r: c.r, g: c.g, b: c.b, a: c.a * (Number.isFinite(op) ? op : 1) });
       });
-      return out.length ? out : null;
+      const res = out.length ? out : null;
+      if (gradStopCache) gradStopCache.set(id, res);
+      return res;
     }
     const href = grad.getAttribute('href') || grad.getAttribute('xlink:href');
     if (href && href.startsWith('#')) {
-      return resolveBrowserGradientStops(svg, 'url(' + href + ')', seen);
+      const res = resolveBrowserGradientStops(svg, 'url(' + href + ')', seen, gradStopCache, csCache, plannedStops);
+      if (gradStopCache) gradStopCache.set(id, res);
+      return res;
     }
+    if (gradStopCache) gradStopCache.set(id, null);
     return null;
   }
 
-  function effectiveElementOpacity(el, svg) {
-    let op = 1;
-    for (let cur = el; cur && cur !== svg; cur = cur.parentElement) {
-      const v = parseFloat(getComputedStyle(cur).opacity);
-      if (Number.isFinite(v)) op *= Math.min(1, Math.max(0, v));
-      if (op <= 0) return 0;
+  function effectiveElementOpacity(el, svg, effOpCache, csCache) {
+    if (!el || el === svg) return 1;
+    if (effOpCache && effOpCache.has(el)) return effOpCache.get(el);
+    const chain = [];
+    let cur = el;
+    let baseOp = 1;
+    while (cur && cur !== svg) {
+      if (effOpCache && effOpCache.has(cur)) {
+        baseOp = effOpCache.get(cur);
+        break;
+      }
+      chain.push(cur);
+      cur = cur.parentElement;
+    }
+    let op = baseOp;
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const node = chain[i];
+      if (op > 0) {
+        let cs = csCache && csCache.get(node);
+        if (!cs) {
+          cs = getComputedStyle(node);
+          if (csCache) csCache.set(node, cs);
+        }
+        const v = parseFloat(cs.opacity);
+        if (Number.isFinite(v)) op *= Math.min(1, Math.max(0, v));
+        if (op <= 0) op = 0;
+      }
+      if (effOpCache) effOpCache.set(node, op);
     }
     return op;
+  }
+
+  // 轻量 2D 空间网格索引：将 O(N^2) 点/矩形查询降为局部单元格遍历，零宽高或越界坐标自动安全钳制
+  function createSpatialGrid(bounds, gridSize) {
+    const validBounds = bounds && bounds.width > 0 && bounds.height > 0;
+    const size = validBounds ? (gridSize || 8) : 1;
+    const cells = new Array(size * size);
+    const minX = validBounds ? bounds.left : 0;
+    const minY = validBounds ? bounds.top : 0;
+    const invW = validBounds ? size / bounds.width : 0;
+    const invH = validBounds ? size / bounds.height : 0;
+    const toCell = (v, min, inv) => {
+      if (size === 1) return 0;
+      const n = Math.floor((v - min) * inv);
+      if (!(n > 0)) return 0;
+      return n >= size ? size - 1 : n;
+    };
+    const pushCell = (ci, item) => {
+      let bucket = cells[ci];
+      if (!bucket) {
+        bucket = [];
+        cells[ci] = bucket;
+      }
+      bucket.push(item);
+    };
+    return {
+      addPoint(x, y, item) {
+        const cx = toCell(x, minX, invW);
+        const cy = toCell(y, minY, invH);
+        pushCell(cy * size + cx, item);
+      },
+      addRect(rect, item) {
+        const c0 = toCell(rect.left, minX, invW);
+        const c1 = toCell(rect.right, minX, invW);
+        const r0 = toCell(rect.top, minY, invH);
+        const r1 = toCell(rect.bottom, minY, invH);
+        for (let r = r0; r <= r1; r++) {
+          const rowOff = r * size;
+          for (let c = c0; c <= c1; c++) pushCell(rowOff + c, item);
+        }
+      },
+      atPoint(x, y) {
+        const cx = toCell(x, minX, invW);
+        const cy = toCell(y, minY, invH);
+        return cells[cy * size + cx] || null;
+      },
+      someInRectReverse(rect, minIdx, predicate) {
+        const c0 = toCell(rect.left, minX, invW);
+        const c1 = toCell(rect.right, minX, invW);
+        const r0 = toCell(rect.top, minY, invH);
+        const r1 = toCell(rect.bottom, minY, invH);
+        for (let r = r0; r <= r1; r++) {
+          const rowOff = r * size;
+          for (let c = c0; c <= c1; c++) {
+            const bucket = cells[rowOff + c];
+            if (!bucket) continue;
+            for (let k = bucket.length - 1; k >= 0; k--) {
+              const entry = bucket[k];
+              if (entry.idx <= minIdx) break;
+              if (predicate(entry.it)) return true;
+            }
+          }
+        }
+        return false;
+      },
+    };
   }
 
   // ---------- 暗色下改写写死的颜色 ----------
   const TONE_CURVE = [[0, 0.95], [0.24, 0.93], [0.44, 0.76], [0.57, 0.75], [0.62, 0.66], [0.75, 0.5], [0.85, 0.36], [0.905, 0.305], [0.942, 0.292], [0.966, 0.24], [1, 0.224]];
   const DEEP_TOKEN_RE = /var\(\s*--(?:accent|ink|ink-2|ink-3|marker-ink|ok|err|rule-ui|border-interactive-\w+|r-[a-z]+)\s*[,)]/i;
   const TONE_SHAPES = 'rect, circle, ellipse, polygon, polyline, path, line';
+  const CONTRAST_SELECTOR = 'rect, circle, ellipse, polygon, path, text, tspan, foreignObject.vlm-fo .vlm-box';
   const clamp01 = (v) => Math.min(1, Math.max(0, v));
 
   function rgbToLch(c) {
@@ -1354,24 +1457,34 @@
     return /[a-z#]/.test(s);
   }
 
-  function declaredColor(el, svg, prop) {
-    for (let cur = el; cur; cur = cur.parentElement) {
-      const inline = cur.style && cur.style.getPropertyValue(prop).trim();
-      const attr = cur === svg && prop !== 'stroke' ? '' : (cur.getAttribute(prop) || '').trim();
+  function declaredColor(el, svg, prop, caches) {
+    const map = caches && (caches[prop] || (caches[prop] = new Map()));
+    if (map && map.has(el)) return map.get(el);
+    let res = '';
+    if (el) {
+      const inline = el.style && el.style.getPropertyValue(prop).trim();
+      const attr = el === svg && prop !== 'stroke' ? '' : (el.getAttribute(prop) || '').trim();
       const v = inline || attr;
-      if (v && v.toLowerCase() !== 'inherit') return v.toLowerCase() === 'currentcolor' && prop !== 'color' ? declaredColor(cur, svg, 'color') : v;
-      if (cur === svg) break;
+      if (v && v.toLowerCase() !== 'inherit') {
+        res = v.toLowerCase() === 'currentcolor' && prop !== 'color'
+          ? declaredColor(el, svg, 'color', caches)
+          : v;
+      } else if (el !== svg && el.parentElement) {
+        res = declaredColor(el.parentElement, svg, prop, caches);
+      }
     }
-    return '';
+    if (map) map.set(el, res);
+    return res;
   }
 
-  function declaredOpacity(el, svg) {
-    let op = 1;
-    for (let cur = el; cur && cur !== svg; cur = cur.parentElement) {
-      const v = parseFloat((cur.style && cur.style.getPropertyValue('opacity')) || cur.getAttribute('opacity'));
-      if (Number.isFinite(v)) op *= clamp01(v);
-    }
-    return op;
+  function declaredOpacity(el, svg, opCache) {
+    if (!el || el === svg) return 1;
+    if (opCache && opCache.has(el)) return opCache.get(el);
+    const v = parseFloat((el.style && el.style.getPropertyValue('opacity')) || el.getAttribute('opacity'));
+    const selfOp = Number.isFinite(v) ? clamp01(v) : 1;
+    const res = selfOp * declaredOpacity(el.parentElement, svg, opCache);
+    if (opCache) opCache.set(el, res);
+    return res;
   }
 
   function setToned(el, name, value, isAttr) {
@@ -1415,31 +1528,86 @@
     return false;
   }
 
-  function planTones(svg, isHard, sheet) {
-    const hard = (el, prop) => isHard(declaredColor(el, svg, prop));
+  function recordPlannedColor(plannedColors, el, prop, rgba) {
+    if (!plannedColors) return;
+    let entry = plannedColors.get(el);
+    if (!entry) {
+      entry = {};
+      plannedColors.set(el, entry);
+    }
+    entry[prop] = rgba;
+  }
+
+  function resolvePlannedColor(el, prop, svg, plannedColors) {
+    if (!plannedColors) return null;
+    const own = plannedColors.get(el);
+    if (own && own[prop]) return own[prop];
+    // planTones 跳过未显式声明 fill 的 <tspan> 而改写其父 <text>，对比度阶段需沿祖先链回退读取规划色
+    if (prop === 'fill' && el.tagName.toLowerCase() === 'tspan' && !el.style.getPropertyValue('fill') && !el.getAttribute('fill')) {
+      for (let cur = el.parentElement; cur && cur !== svg; cur = cur.parentElement) {
+        const anc = plannedColors.get(cur);
+        if (anc && anc.fill) return anc.fill;
+        if ((cur.style && cur.style.getPropertyValue('fill')) || cur.getAttribute('fill')) break;
+        if (cur.tagName.toLowerCase() === 'text') break;
+      }
+    }
+    return null;
+  }
+
+  function planTones(svg, isHard, sheet, ctx) {
+    const csCache = (ctx && ctx.csCache) || new Map();
+    const rectCache = (ctx && ctx.rectCache) || new Map();
+    const plannedColors = ctx && ctx.plannedColors;
+    const plannedStops = ctx && ctx.plannedStops;
+    const getCS = (el) => {
+      let cs = csCache.get(el);
+      if (!cs) {
+        cs = getComputedStyle(el);
+        csCache.set(el, cs);
+      }
+      return cs;
+    };
+    const getRect = (el) => {
+      let r = rectCache.get(el);
+      if (!r) {
+        r = el.getBoundingClientRect();
+        rectCache.set(el, r);
+      }
+      return r;
+    };
+    const declColorCaches = {};
+    const declOpCache = new Map();
+    const hard = (el, prop) => isHard(declaredColor(el, svg, prop, declColorCaches));
     const writes = [];
-    const box = svg.getBoundingClientRect();
+    const box = (ctx && ctx.svgRect) || getRect(svg);
     const area = box.width * box.height;
     const stops = new Map();
     svg.querySelectorAll('stop').forEach((st) => {
       if (!hard(st, 'stop-color')) return;
-      const c = parseCssRgba(getComputedStyle(st).stopColor);
+      const c = parseCssRgba(getCS(st).stopColor);
       if (!c) return;
       const next = rgbToLch(c).L > 0.72 ? flipTone(c) : c;
       stops.set(st, { from: c, to: next });
-      if (next !== c) writes.push([st, 'stop-color', rgbCss(next)]);
+      if (next !== c) {
+        writes.push([st, 'stop-color', rgbCss(next)]);
+        if (plannedStops) plannedStops.set(st, next);
+      }
     });
 
     const items = [];
+    const itemPointGrid = createSpatialGrid(box, 8);
     svg.querySelectorAll(TONE_SHAPES + ', text, tspan, .vlm-box').forEach((el) => {
       if (el.closest('clipPath, mask') || (el.closest('foreignObject') && !el.classList.contains('vlm-box'))) return;
-      const r = el.getBoundingClientRect();
+      const r = getRect(el);
       const tag = el.tagName.toLowerCase();
-      items.push({
+      const it = {
         el, tag, r, x: r.left + r.width / 2, y: r.top + r.height / 2,
         text: tag === 'text' || tag === 'tspan' || tag === 'div',
         placed: !el.closest('defs, marker, pattern, symbol') && (r.width > 0 || r.height > 0),
-      });
+      };
+      const idx = items.length;
+      items.push(it);
+      if (it.placed) itemPointGrid.addPoint(it.x, it.y, { it, idx });
     });
 
     const inside = (it, sh) => {
@@ -1451,7 +1619,7 @@
     };
 
     let canvas = { flipped: true, rgb: sheet };
-    const bgCss = getComputedStyle(svg).backgroundColor;
+    const bgCss = getCS(svg).backgroundColor;
     const bg = parseCssRgba(bgCss);
     if (bg && bg.a > 0) {
       const bgDeclared = svg.style.getPropertyValue('background-color') || svg.style.getPropertyValue('background');
@@ -1463,22 +1631,31 @@
       } else canvas = { flipped: !DEEP_TOKEN_RE.test(bgDeclared), rgb: compositeRgbaOver(bg, bg.a, sheet) };
     }
 
-    const painted = [];
+    const paintedGrid = createSpatialGrid(box, 8);
+    const planGradCache = new Map();
     const surfaceUnder = (it) => {
       let s = canvas;
-      if (it.placed) for (const p of painted) if (inside(it, p.it)) s = { flipped: p.alpha >= 0.5 ? p.flipped : s.flipped, rgb: compositeRgbaOver(p.rgb, p.alpha, s.rgb) };
+      if (it.placed) {
+        const bucket = paintedGrid.atPoint(it.x, it.y);
+        if (bucket) {
+          for (let j = 0; j < bucket.length; j++) {
+            const p = bucket[j];
+            if (inside(it, p.it)) s = { flipped: p.alpha >= 0.5 ? p.flipped : s.flipped, rgb: compositeRgbaOver(p.rgb, p.alpha, s.rgb) };
+          }
+        }
+      }
       return s;
     };
 
     items.forEach((it, i) => {
-      const cs = getComputedStyle(it.el);
-      const under = surfaceUnder(it);
       if (it.text) {
         const prop = it.tag === 'div' ? 'color' : 'fill';
         if (it.tag === 'tspan' && !it.el.style.getPropertyValue('fill') && !it.el.getAttribute('fill')) return;
         if (it.tag === 'div' ? !isHard(it.el.style.getPropertyValue('color')) : !hard(it.el, prop)) return;
+        const cs = getCS(it.el);
         const c = parseCssRgba(cs[prop]);
         if (!c || c.a <= 0) return;
+        const under = surfaceUnder(it);
         const ratio = (x) => wcagContrast(compositeRgbaOver(x, x.a, under.rgb), under.rgb);
         let flipped = flipTone(c);
         if (relLum(under.rgb) < 0.18) {
@@ -1486,32 +1663,46 @@
         }
         const [first, second] = under.flipped ? [flipped, c] : [c, flipped];
         const pick = ratio(first) >= 4.5 || ratio(first) >= ratio(second) ? first : second;
-        if (pick !== c) writes.push([it.el, prop, rgbCss(pick)]);
+        if (pick !== c) {
+          writes.push([it.el, prop, rgbCss(pick)]);
+          recordPlannedColor(plannedColors, it.el, prop, pick);
+        }
         return;
       }
 
+      const cs = getCS(it.el);
+      const under = surfaceUnder(it);
       const fillOpacity = parseFloat(cs.fillOpacity);
-      const fillAlpha = declaredOpacity(it.el, svg) * (Number.isFinite(fillOpacity) ? clamp01(fillOpacity) : 1);
+      const fillAlpha = declaredOpacity(it.el, svg, declOpCache) * (Number.isFinite(fillOpacity) ? clamp01(fillOpacity) : 1);
       const share = area > 0 ? (it.r.width * it.r.height) / area : 0;
       let fill = it.tag === 'line' ? null : parseCssRgba(cs.fill);
       const grad = /url\(\s*['"]?#([^'")\s]+)/i.exec(cs.fill || '');
       if (it.tag !== 'line' && grad) {
-        const g = svg.querySelector('#' + CSS.escape(grad[1]));
-        const list = g ? [...g.querySelectorAll('stop')].map((st) => stops.get(st)).filter(Boolean) : [];
-        if (list.length) {
-          const avg = (key) => ['r', 'g', 'b', 'a'].reduce((o, k) => { o[k] = list.reduce((n, s) => n + s[key][k], 0) / list.length; return o; }, {});
-          const to = avg('to');
-          painted.push({ it, rgb: to, alpha: fillAlpha * to.a, flipped: rgbToLch(avg('from')).L > 0.72 });
+        const gradId = grad[1];
+        let summary = planGradCache.get(gradId);
+        if (summary === undefined) {
+          const g = svg.querySelector('#' + CSS.escape(gradId));
+          const list = g ? [...g.querySelectorAll('stop')].map((st) => stops.get(st)).filter(Boolean) : [];
+          if (list.length) {
+            const avg = (key) => ['r', 'g', 'b', 'a'].reduce((o, k) => { o[k] = list.reduce((n, s) => n + s[key][k], 0) / list.length; return o; }, {});
+            summary = { to: avg('to'), flipped: rgbToLch(avg('from')).L > 0.72 };
+          } else {
+            summary = null;
+          }
+          planGradCache.set(gradId, summary);
+        }
+        if (summary && it.placed) {
+          paintedGrid.addRect(it.r, { it, rgb: summary.to, alpha: fillAlpha * summary.to.a, flipped: summary.flipped });
         }
         fill = null;
       }
       if (fill && fill.a > 0) {
         const alpha = fillAlpha * fill.a;
-        let flipped = !DEEP_TOKEN_RE.test(declaredColor(it.el, svg, 'fill') || 'var(--ink)');
+        let flipped = !DEEP_TOKEN_RE.test(declaredColor(it.el, svg, 'fill', declColorCaches) || 'var(--ink)');
         let next = fill;
         if (hard(it.el, 'fill')) {
           const { L, C } = rgbToLch(fill);
-          const surface = it.placed && (share >= 0.08 || items.some((o, k) => k > i && o.placed && inside(o, it)));
+          const surface = it.placed && (share >= 0.08 || itemPointGrid.someInRectReverse(it.r, i, (o) => inside(o, it)));
           flipped = false;
           if (alpha < 0.5 && L < 0.45 && C < 0.05) next = fill;
           else if (!surface) next = under.flipped ? flipTone(fill) : fill;
@@ -1521,9 +1712,12 @@
             if (!under.flipped && rgbToLch(next).L < 0.34) next = withLightness(next, 0.34);
           } else if (L > 0.78) next = withLightness(fill, 0.78);
           else if (L < 0.32 && under.flipped && share < 0.7) next = withLightness(fill, 0.32);
-          if (next !== fill) writes.push([it.el, 'fill', rgbCss(next)]);
+          if (next !== fill) {
+            writes.push([it.el, 'fill', rgbCss(next)]);
+            recordPlannedColor(plannedColors, it.el, 'fill', next);
+          }
         }
-        if (it.placed) painted.push({ it, rgb: next, alpha: fillAlpha * next.a, flipped });
+        if (it.placed) paintedGrid.addRect(it.r, { it, rgb: next, alpha: fillAlpha * next.a, flipped });
       }
       if (cs.stroke && cs.stroke !== 'none' && under.flipped && hard(it.el, 'stroke')) {
         const c = parseCssRgba(cs.stroke);
@@ -1547,27 +1741,59 @@
     return writes;
   }
 
-  function adaptTones(svgs) {
-    const rootStyle = getComputedStyle(document.documentElement);
-    const sheet = parseCssRgba(rootStyle.getPropertyValue('--sheet')) || { r: 22, g: 28, b: 36, a: 1 };
+  function collectTonePlans(svgs, opts) {
+    const rootStyle = (opts && opts.rootStyle) || getComputedStyle(document.documentElement);
+    const sheet = (opts && opts.sheet) || parseCssRgba(rootStyle.getPropertyValue('--sheet')) || { r: 22, g: 28, b: 36, a: 1 };
     const cache = new Map();
     const isHard = (v) => {
       if (!v) return false;
       if (!cache.has(v)) cache.set(v, isHardColor(v, rootStyle));
       return cache.get(v);
     };
-    const visible = (svg) => { const r = svg.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-    const rough = svgs.filter((svg) => svg.dataset.vlToned === 'rough' && visible(svg));
-    if (rough.length) restoreTones(rough);
     const plans = [];
+    const plannedColors = new Map();
+    const plannedStops = new Map();
+    const svgRects = new Map();
+    const csCaches = new Map();
+    const rectCaches = new Map();
     for (const svg of svgs) {
       if (!svg.isConnected || svg.dataset.vlToned || !usesHardColors(svg, isHard)) continue;
-      plans.push([svg, visible(svg) ? 'full' : 'rough', planTones(svg, isHard, sheet)]);
+      const svgRect = svg.getBoundingClientRect();
+      svgRects.set(svg, svgRect);
+      const csCache = new Map();
+      const rectCache = new Map();
+      rectCache.set(svg, svgRect);
+      csCaches.set(svg, csCache);
+      rectCaches.set(svg, rectCache);
+      const state = svgRect.width > 0 && svgRect.height > 0 ? 'full' : 'rough';
+      const writes = planTones(svg, isHard, sheet, { svgRect, csCache, rectCache, plannedColors, plannedStops });
+      plans.push([svg, state, writes]);
     }
-    for (const [svg, state, writes] of plans) {
+    return { plans, plannedColors, plannedStops, svgRects, csCaches, rectCaches };
+  }
+
+  function commitTonePlans(plans) {
+    for (let i = 0; i < plans.length; i++) {
+      const [svg, state, writes] = plans[i];
       svg.dataset.vlToned = state;
-      for (const [el, name, value, isAttr] of writes) setToned(el, name, value, isAttr);
+      for (let j = 0; j < writes.length; j++) {
+        const [el, name, value, isAttr] = writes[j];
+        setToned(el, name, value, isAttr);
+      }
     }
+  }
+
+  function adaptTones(svgs) {
+    const rough = [];
+    for (const svg of svgs) {
+      if (svg.dataset.vlToned === 'rough') {
+        const r = svg.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) rough.push(svg);
+      }
+    }
+    if (rough.length) restoreTones(rough);
+    const collected = collectTonePlans(svgs);
+    commitTonePlans(collected.plans);
   }
 
   function guardDarkContrastBatch(items, opts) {
@@ -1585,87 +1811,131 @@
       return 0;
     }
 
+    // 预清理阶段：仅在 recheck 或可见 rough 图存在时先还原旧标记，确保后续进入统一的纯读阶段
     if (opts && opts.recheck) {
       restoreContrastGuards(svgs);
     }
-    adaptTones(svgs);
+    const rough = [];
+    for (const svg of svgs) {
+      if (svg.dataset.vlToned === 'rough') {
+        const r = svg.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) rough.push(svg);
+      }
+    }
+    if (rough.length) restoreTones(rough);
 
-    // 1. 纯读阶段：跨所有 SVG 读取主题令牌、可见图形与文本边界框和计算样式
+    // 1. 统一纯读阶段：先规划色调（不写 DOM），再复用缓存与内存规划色完成对比度评估
     const rootStyle = getComputedStyle(document.documentElement);
     const sheetRgb = parseCssRgba(rootStyle.getPropertyValue('--sheet')) || { r: 22, g: 28, b: 36, a: 1 };
     const inkRgb = parseCssRgba(rootStyle.getPropertyValue('--ink')) || { r: 227, g: 232, b: 238, a: 1 };
     const markerInkRgb = parseCssRgba(rootStyle.getPropertyValue('--marker-ink')) || { r: 23, g: 18, b: 0, a: 1 };
 
+    const toneCollected = collectTonePlans(svgs, { rootStyle, sheet: sheetRgb });
+    const { plans: tonePlans, plannedColors, plannedStops, svgRects, csCaches, rectCaches } = toneCollected;
+
     const writes = [];
     for (const svg of svgs) {
       if (!svg.isConnected) continue;
-      const svgRect = svg.getBoundingClientRect();
+      const svgRect = svgRects.get(svg) || svg.getBoundingClientRect();
       if (svgRect.width <= 0 || svgRect.height <= 0) continue;
 
-      const shapes = [];
-      svg.querySelectorAll('rect, circle, ellipse, polygon, path').forEach((sh) => {
-        if (sh.closest('defs, marker, clipPath, mask, foreignObject, .st-off')) return;
-        const cs = getComputedStyle(sh);
-        if (cs.display === 'none' || cs.visibility === 'hidden') return;
-        const rawFill = cs.fill;
-        if (!rawFill || rawFill === 'none') return;
-        const effOp = effectiveElementOpacity(sh, svg);
-        const fillOp = parseFloat(cs.fillOpacity);
-        const effAlpha = effOp * (Number.isFinite(fillOp) ? Math.min(1, Math.max(0, fillOp)) : 1);
-        if (effAlpha <= 0) return;
-
-        let colors = null;
-        if (/^url\(/i.test(rawFill)) {
-          colors = resolveBrowserGradientStops(svg, rawFill);
-        } else {
-          const parsed = parseCssRgba(rawFill);
-          if (parsed && parsed.a > 0) colors = [parsed];
+      const csCache = csCaches.get(svg) || new Map();
+      const rectCache = rectCaches.get(svg) || new Map();
+      const effOpCache = new Map([[svg, 1]]);
+      const gradStopCache = new Map();
+      const getCS = (el) => {
+        let cs = csCache.get(el);
+        if (!cs) {
+          cs = getComputedStyle(el);
+          csCache.set(el, cs);
         }
-        if (!colors || !colors.length) return;
-        const rect = sh.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return;
-        shapes.push({ el: sh, tag: sh.tagName.toLowerCase(), rect, colors, effAlpha });
-      });
+        return cs;
+      };
+      const getRect = (el) => {
+        let r = rectCache.get(el);
+        if (!r) {
+          r = el.getBoundingClientRect();
+          rectCache.set(el, r);
+        }
+        return r;
+      };
 
+      const shapeGrid = createSpatialGrid(svgRect, 8);
       const textTargets = [];
-      svg.querySelectorAll('text, tspan').forEach((el) => {
-        if (el.closest('defs, marker, clipPath, mask, title, desc, foreignObject, .st-off')) return;
-        if (!el.textContent || !el.textContent.trim()) return;
-        const tag = el.tagName.toLowerCase();
-        if (tag === 'text' && el.querySelector('tspan')) {
-          let hasDirectText = false;
-          for (let n = el.firstChild; n; n = n.nextSibling) {
-            if (n.nodeType === 3 && n.data && n.data.trim()) { hasDirectText = true; break; }
-          }
-          if (!hasDirectText) return;
-        }
-        const cs = getComputedStyle(el);
-        if (cs.display === 'none' || cs.visibility === 'hidden' || cs.fill === 'none') return;
-        const effOp = effectiveElementOpacity(el, svg);
-        const fillOp = parseFloat(cs.fillOpacity);
-        const effAlpha = effOp * (Number.isFinite(fillOp) ? Math.min(1, Math.max(0, fillOp)) : 1);
-        if (effAlpha <= 0) return;
-        const rect = el.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return;
-        const fg = parseCssRgba(cs.fill);
-        if (!fg || fg.a <= 0) return;
-        textTargets.push({ el, rect, fg, effAlpha, prop: 'fill' });
-      });
+      let docOrder = 0;
 
-      svg.querySelectorAll('foreignObject.vlm-fo .vlm-box').forEach((el) => {
+      // 单次文档前序遍历同时收集图形与文本，用递增 docOrder 彻底替代 compareDocumentPosition
+      svg.querySelectorAll(CONTRAST_SELECTOR).forEach((el) => {
+        const order = docOrder++;
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'rect' || tag === 'circle' || tag === 'ellipse' || tag === 'polygon' || tag === 'path') {
+          if (el.closest('defs, marker, clipPath, mask, foreignObject, .st-off')) return;
+          const cs = getCS(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden') return;
+          const plannedFill = plannedColors.get(el) && plannedColors.get(el).fill;
+          const rawFill = cs.fill;
+          if (!plannedFill && (!rawFill || rawFill === 'none')) return;
+          const effOp = effectiveElementOpacity(el, svg, effOpCache, csCache);
+          const fillOp = parseFloat(cs.fillOpacity);
+          const effAlpha = effOp * (Number.isFinite(fillOp) ? Math.min(1, Math.max(0, fillOp)) : 1);
+          if (effAlpha <= 0) return;
+
+          let colors = null;
+          if (plannedFill) {
+            if (plannedFill.a > 0) colors = [plannedFill];
+          } else if (/^url\(/i.test(rawFill)) {
+            colors = resolveBrowserGradientStops(svg, rawFill, null, gradStopCache, csCache, plannedStops);
+          } else {
+            const parsed = parseCssRgba(rawFill);
+            if (parsed && parsed.a > 0) colors = [parsed];
+          }
+          if (!colors || !colors.length) return;
+          const rect = getRect(el);
+          if (rect.width <= 0 || rect.height <= 0) return;
+          shapeGrid.addRect(rect, { el, tag, rect, colors, effAlpha, docOrder: order });
+          return;
+        }
+
+        if (tag === 'text' || tag === 'tspan') {
+          if (el.closest('defs, marker, clipPath, mask, title, desc, foreignObject, .st-off')) return;
+          if (!el.textContent || !el.textContent.trim()) return;
+          if (tag === 'text' && el.querySelector('tspan')) {
+            let hasDirectText = false;
+            for (let n = el.firstChild; n; n = n.nextSibling) {
+              if (n.nodeType === 3 && n.data && n.data.trim()) { hasDirectText = true; break; }
+            }
+            if (!hasDirectText) return;
+          }
+          const cs = getCS(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden') return;
+          const plannedFg = resolvePlannedColor(el, 'fill', svg, plannedColors);
+          if (!plannedFg && cs.fill === 'none') return;
+          const effOp = effectiveElementOpacity(el, svg, effOpCache, csCache);
+          const fillOp = parseFloat(cs.fillOpacity);
+          const effAlpha = effOp * (Number.isFinite(fillOp) ? Math.min(1, Math.max(0, fillOp)) : 1);
+          if (effAlpha <= 0) return;
+          const rect = getRect(el);
+          if (rect.width <= 0 || rect.height <= 0) return;
+          const fg = plannedFg || parseCssRgba(cs.fill);
+          if (!fg || fg.a <= 0) return;
+          textTargets.push({ el, rect, fg, effAlpha, prop: 'fill', docOrder: order });
+          return;
+        }
+
+        // foreignObject.vlm-fo .vlm-box
         if (el.closest('defs, marker, clipPath, mask, title, desc, .st-off')) return;
         if (!el.textContent || !el.textContent.trim()) return;
-        const cs = getComputedStyle(el);
+        const cs = getCS(el);
         if (cs.display === 'none' || cs.visibility === 'hidden') return;
-        const effOp = effectiveElementOpacity(el, svg);
+        const effOp = effectiveElementOpacity(el, svg, effOpCache, csCache);
         if (effOp <= 0) return;
         const vlm = el.querySelector('.vlm');
-        let rect = vlm ? vlm.getBoundingClientRect() : el.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) rect = el.getBoundingClientRect();
+        let rect = vlm ? getRect(vlm) : getRect(el);
+        if (rect.width <= 0 || rect.height <= 0) rect = getRect(el);
         if (rect.width <= 0 || rect.height <= 0) return;
-        const fg = parseCssRgba(cs.color);
+        const fg = resolvePlannedColor(el, 'color', svg, plannedColors) || parseCssRgba(cs.color);
         if (!fg || fg.a <= 0) return;
-        textTargets.push({ el, rect, fg, effAlpha: effOp, prop: 'color' });
+        textTargets.push({ el, rect, fg, effAlpha: effOp, prop: 'color', docOrder: order });
       });
 
       for (const t of textTargets) {
@@ -1673,26 +1943,29 @@
         const cy = t.rect.top + t.rect.height / 2;
         let bgCandidates = [sheetRgb];
 
-        for (let i = 0; i < shapes.length; i++) {
-          const sh = shapes[i];
-          if ((sh.el.compareDocumentPosition(t.el) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) continue;
-          const r = sh.rect;
-          if (cx < r.left || cx > r.right || cy < r.top || cy > r.bottom) continue;
-          if (sh.tag === 'circle' || sh.tag === 'ellipse') {
-            const rx = r.width / 2;
-            const ry = r.height / 2;
-            const nx = (cx - (r.left + rx)) / rx;
-            const ny = (cy - (r.top + ry)) / ry;
-            if (nx * nx + ny * ny > 1.05) continue;
-          }
-          const next = [];
-          for (const bg of bgCandidates) {
-            for (const c of sh.colors) {
-              const a = Math.min(1, Math.max(0, c.a * sh.effAlpha));
-              next.push(a <= 0 ? bg : compositeRgbaOver(c, a, bg));
+        const cellShapes = shapeGrid.atPoint(cx, cy);
+        if (cellShapes) {
+          for (let i = 0; i < cellShapes.length; i++) {
+            const sh = cellShapes[i];
+            if (sh.docOrder >= t.docOrder) break;
+            const r = sh.rect;
+            if (cx < r.left || cx > r.right || cy < r.top || cy > r.bottom) continue;
+            if (sh.tag === 'circle' || sh.tag === 'ellipse') {
+              const rx = r.width / 2;
+              const ry = r.height / 2;
+              const nx = (cx - (r.left + rx)) / rx;
+              const ny = (cy - (r.top + ry)) / ry;
+              if (nx * nx + ny * ny > 1.05) continue;
             }
+            const next = [];
+            for (const bg of bgCandidates) {
+              for (const c of sh.colors) {
+                const a = Math.min(1, Math.max(0, c.a * sh.effAlpha));
+                next.push(a <= 0 ? bg : compositeRgbaOver(c, a, bg));
+              }
+            }
+            bgCandidates = next.length > 8 ? [next[0], next[next.length - 1]] : next;
           }
-          bgCandidates = next.length > 8 ? [next[0], next[next.length - 1]] : next;
         }
 
         const worstCr = (fgColor, alphaMult) => {
@@ -1719,7 +1992,8 @@
       }
     }
 
-    // 2. 纯写阶段：记录原始 inline fill / color 并应用高对比度令牌
+    // 2. 统一纯写阶段：先提交色调改写（记录原始浅色值），再应用高对比度保护（记录色调后值）
+    commitTonePlans(tonePlans);
     for (let i = 0; i < writes.length; i++) {
       const { el, prop, token } = writes[i];
       if (prop === 'color') {
