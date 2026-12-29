@@ -1322,7 +1322,7 @@
     return null;
   }
 
-  function effectiveElementOpacity(el, svg, effOpCache, csCache) {
+  function effectiveElementOpacity(el, svg, effOpCache) {
     if (!el || el === svg) return 1;
     if (effOpCache && effOpCache.has(el)) return effOpCache.get(el);
     const chain = [];
@@ -1336,22 +1336,29 @@
       chain.push(cur);
       cur = cur.parentElement;
     }
+    const inStepPic = !!(svg && svg.closest && svg.closest('.st-pic'));
     let op = baseOp;
     for (let i = chain.length - 1; i >= 0; i--) {
       const node = chain[i];
       if (op > 0) {
-        let cs = csCache && csCache.get(node);
-        if (!cs) {
-          cs = getComputedStyle(node);
-          if (csCache) csCache.set(node, cs);
+        if (node.classList && node.classList.contains('st-off')) {
+          op = 0;
+        } else {
+          const rawInline = node.style ? node.style.getPropertyValue('opacity').trim() : '';
+          const hasAttr = !!(node.hasAttribute && node.hasAttribute('opacity'));
+          if (rawInline || hasAttr) {
+            const v = parseFloat(rawInline || node.getAttribute('opacity'));
+            if (Number.isFinite(v)) op *= clamp01(v);
+          } else if (inStepPic && node.classList) {
+            if (node.classList.contains('st-said')) op *= 0.75;
+            else if (node.classList.contains('st-dim')) op *= 0.72;
+          }
+          if (op <= 0) op = 0;
         }
-        const v = parseFloat(cs.opacity);
-        if (Number.isFinite(v)) op *= Math.min(1, Math.max(0, v));
-        if (op <= 0) op = 0;
       }
       if (effOpCache) effOpCache.set(node, op);
     }
-    return op;
+    return clamp01(op);
   }
 
   // 轻量 2D 空间网格索引：将 O(N^2) 点/矩形查询降为局部单元格遍历，零宽高或越界坐标自动安全钳制
@@ -1528,6 +1535,7 @@
     for (const svg of svgs) {
       if (!svg.dataset.vlToned) continue;
       delete svg.dataset.vlToned;
+      delete svg.dataset.vlToneStep;
       for (const el of [svg, ...svg.querySelectorAll('[data-vl-tone]')]) {
         if (!el.dataset.vlTone) continue;
         for (const [name, value, prio] of JSON.parse(el.dataset.vlTone)) {
@@ -1624,7 +1632,7 @@
     const items = [];
     const itemPointGrid = createSpatialGrid(box, 8);
     svg.querySelectorAll(TONE_SHAPES + ', text, tspan, .vlm-box').forEach((el) => {
-      if (el.closest('clipPath, mask') || (el.closest('foreignObject') && !el.classList.contains('vlm-box'))) return;
+      if (el.closest('clipPath, mask, .st-off') || (el.closest('foreignObject') && !el.classList.contains('vlm-box'))) return;
       const r = getRect(el);
       const tag = el.tagName.toLowerCase();
       const it = {
@@ -1753,6 +1761,7 @@
     });
 
     svg.querySelectorAll('animate').forEach((el) => {
+      if (el.closest('.st-off')) return;
       if (!/^(?:fill|stroke)$/i.test(el.getAttribute('attributeName') || '')) return;
       for (const name of ['from', 'to', 'values']) {
         const raw = el.getAttribute(name);
@@ -1768,9 +1777,46 @@
     return writes;
   }
 
+  function isStepToneSvg(svg) {
+    return Boolean(svg && ((svg.closest && svg.closest('.st-pic')) || (svg.querySelector && svg.querySelector('[data-step], [data-say]'))));
+  }
+
+  function stepToneSignature(svg) {
+    const nodes = svg.querySelectorAll('[data-step], [data-say]');
+    if (!nodes.length) {
+      const offCount = svg.querySelectorAll('.st-off').length;
+      return offCount ? 'off:' + offCount : '';
+    }
+    let sig = '';
+    for (let i = 0; i < nodes.length; i++) {
+      sig += nodes[i].classList.contains('st-off') ? '0' : '1';
+    }
+    return sig;
+  }
+
+  function prepareToneRecheck(svgs, recheck) {
+    const stepSigs = new Map();
+    const toRestore = [];
+    for (const svg of svgs) {
+      if (!svg || !svg.isConnected) continue;
+      const isStep = isStepToneSvg(svg);
+      const sig = isStep ? stepToneSignature(svg) : '';
+      if (isStep) stepSigs.set(svg, sig);
+      if (svg.dataset.vlToned === 'rough') {
+        const r = svg.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) toRestore.push(svg);
+      } else if (recheck && isStep && svg.dataset.vlToned && svg.dataset.vlToneStep !== sig) {
+        toRestore.push(svg);
+      }
+    }
+    if (toRestore.length) restoreTones(toRestore);
+    return stepSigs;
+  }
+
   function collectTonePlans(svgs, opts) {
     const rootStyle = (opts && opts.rootStyle) || getComputedStyle(document.documentElement);
     const sheet = (opts && opts.sheet) || parseCssRgba(rootStyle.getPropertyValue('--sheet')) || { r: 22, g: 28, b: 36, a: 1 };
+    const stepSigs = opts && opts.stepSigs;
     const cache = new Map();
     const isHard = (v) => {
       if (!v) return false;
@@ -1784,7 +1830,7 @@
     const csCaches = new Map();
     const rectCaches = new Map();
     for (const svg of svgs) {
-      if (!svg.isConnected || svg.dataset.vlToned || !usesHardColors(svg, isHard)) continue;
+      if (!svg || !svg.isConnected || svg.dataset.vlToned || !usesHardColors(svg, isHard)) continue;
       const svgRect = svg.getBoundingClientRect();
       svgRects.set(svg, svgRect);
       const csCache = new Map();
@@ -1793,16 +1839,19 @@
       csCaches.set(svg, csCache);
       rectCaches.set(svg, rectCache);
       const state = svgRect.width > 0 && svgRect.height > 0 ? 'full' : 'rough';
+      const sig = stepSigs ? stepSigs.get(svg) : (isStepToneSvg(svg) ? stepToneSignature(svg) : undefined);
       const writes = planTones(svg, isHard, sheet, { svgRect, csCache, rectCache, plannedColors, plannedStops });
-      plans.push([svg, state, writes]);
+      plans.push([svg, state, sig, writes]);
     }
     return { plans, plannedColors, plannedStops, svgRects, csCaches, rectCaches };
   }
 
   function commitTonePlans(plans) {
     for (let i = 0; i < plans.length; i++) {
-      const [svg, state, writes] = plans[i];
+      const [svg, state, sig, writes] = plans[i];
       svg.dataset.vlToned = state;
+      if (sig !== undefined) svg.dataset.vlToneStep = sig;
+      else delete svg.dataset.vlToneStep;
       for (let j = 0; j < writes.length; j++) {
         const [el, name, value, isAttr] = writes[j];
         setToned(el, name, value, isAttr);
@@ -1810,16 +1859,9 @@
     }
   }
 
-  function adaptTones(svgs) {
-    const rough = [];
-    for (const svg of svgs) {
-      if (svg.dataset.vlToned === 'rough') {
-        const r = svg.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) rough.push(svg);
-      }
-    }
-    if (rough.length) restoreTones(rough);
-    const collected = collectTonePlans(svgs);
+  function adaptTones(svgs, opts) {
+    const stepSigs = prepareToneRecheck(svgs, !!(opts && opts.recheck));
+    const collected = collectTonePlans(svgs, { stepSigs });
     commitTonePlans(collected.plans);
   }
 
@@ -1838,18 +1880,12 @@
       return 0;
     }
 
-    // 预清理阶段：仅在 recheck 或可见 rough 图存在时先还原旧标记，确保后续进入统一的纯读阶段
-    if (opts && opts.recheck) {
+    // 预清理阶段：仅在 recheck 或可见 rough / 步骤签名变化的图存在时先还原旧标记，确保后续进入统一的纯读阶段
+    const recheck = !!(opts && opts.recheck);
+    if (recheck) {
       restoreContrastGuards(svgs);
     }
-    const rough = [];
-    for (const svg of svgs) {
-      if (svg.dataset.vlToned === 'rough') {
-        const r = svg.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) rough.push(svg);
-      }
-    }
-    if (rough.length) restoreTones(rough);
+    const stepSigs = prepareToneRecheck(svgs, recheck);
 
     // 1. 统一纯读阶段：先规划色调（不写 DOM），再复用缓存与内存规划色完成对比度评估
     const rootStyle = getComputedStyle(document.documentElement);
@@ -1857,7 +1893,7 @@
     const inkRgb = parseCssRgba(rootStyle.getPropertyValue('--ink')) || { r: 227, g: 232, b: 238, a: 1 };
     const markerInkRgb = parseCssRgba(rootStyle.getPropertyValue('--marker-ink')) || { r: 23, g: 18, b: 0, a: 1 };
 
-    const toneCollected = collectTonePlans(svgs, { rootStyle, sheet: sheetRgb });
+    const toneCollected = collectTonePlans(svgs, { rootStyle, sheet: sheetRgb, stepSigs });
     const { plans: tonePlans, plannedColors, plannedStops, svgRects, csCaches, rectCaches } = toneCollected;
 
     const writes = [];
