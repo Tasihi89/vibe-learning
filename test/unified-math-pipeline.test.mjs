@@ -186,6 +186,8 @@ test('SVG mixed direct text nodes + positioned tspans and all 4 math delimiters 
           y: parseFloat(fo.dataset.vlmY),
           katexCount: fo.querySelectorAll('.katex').length,
           mathmlCount: fo.querySelectorAll('.katex-mathml').length,
+          mathSemanticsCount: fo.querySelectorAll('.katex-mathml math semantics').length,
+          htmlAriaHiddenCount: fo.querySelectorAll('.katex-html[aria-hidden="true"]').length,
           text: fo.textContent || '',
         }));
         const plainTspan = svg.querySelector('tspan.plain-keep');
@@ -207,7 +209,9 @@ test('SVG mixed direct text nodes + positioned tspans and all 4 math delimiters 
       assert.equal(res.fos.length, 4, `expected 4 foreignObject.vlm-fo (direct text + 2 math tspans + standalone \\[...\\]), got ${res.fos.length}`);
       for (const fo of res.fos) {
         assert.ok(fo.katexCount >= 1, `foreignObject should render .katex: ${JSON.stringify(fo)}`);
-        assert.equal(fo.mathmlCount, 0, 'foreignObject must not contain .katex-mathml');
+        assert.equal(fo.mathmlCount, fo.katexCount, 'every .katex in foreignObject must include .katex-mathml');
+        assert.equal(fo.mathSemanticsCount, fo.katexCount, 'every .katex-mathml in foreignObject must contain <math><semantics>');
+        assert.equal(fo.htmlAriaHiddenCount, fo.katexCount, 'every .katex in foreignObject must mark .katex-html aria-hidden="true"');
         assert.doesNotMatch(fo.text, /\$\$|\\\(|\\\[/, `raw LaTeX delimiters should not remain: ${fo.text}`);
       }
       // Verify vertical ordering of mixed segments: 60, 94, 162, 210
@@ -330,7 +334,7 @@ test('.st.layer retighten resets text nudges on font shrink and prevents overlap
   }
 });
 
-test('RENDER.formula normalizes delimiters/control chars with output:html and all 9 structured views render inline math safely', { skip: !CHROME }, async () => {
+test('RENDER.formula normalizes delimiters/control chars with htmlAndMathml and all 9 structured views render inline math safely', { skip: !CHROME }, async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-views-math-'));
   try {
     const qas = [{
@@ -458,24 +462,31 @@ test('RENDER.formula normalizes delimiters/control chars with output:html and al
         const codeFig = figs.find((f) => f.querySelector('.in-code'));
         const codePre = codeFig.querySelector('.in-code pre');
         const codeNotes = codeFig.querySelector('.in-notes');
+        const totalKatex = document.querySelectorAll('.katex').length;
         const totalMathml = document.querySelectorAll('.katex-mathml').length;
+        const allUserSelectNone = [...document.querySelectorAll('.katex .katex-mathml')]
+          .every((el) => getComputedStyle(el).userSelect === 'none');
         return {
           summary,
+          totalKatex,
           totalMathml,
+          allUserSelectNone,
           codePreKatex: codePre.querySelectorAll('.katex').length,
           codePreText: codePre.textContent,
           codeNotesKatex: codeNotes.querySelectorAll('.katex').length,
         };
       })()`);
 
-      assert.equal(res.totalMathml, 0, 'no .katex-mathml anywhere on the page');
+      assert.ok(res.totalKatex > 0, 'page should render .katex nodes');
+      assert.equal(res.totalMathml, res.totalKatex, 'every .katex on the page must include .katex-mathml');
+      assert.equal(res.allUserSelectNone, true, 'every .katex .katex-mathml must have computed user-select: none');
 
       // Formula card
       const fm = res.summary.find((s) => s.kind === 'formula');
       assert.ok(fm, 'formula view rendered');
       assert.ok(fm.katex >= 5, `formula view should render main tex + parts + read (got ${fm.katex})`);
       assert.equal(fm.errors, 0, 'formula view must have 0 .katex-error');
-      assert.equal(fm.mathml, 0, 'formula view must have 0 .katex-mathml');
+      assert.equal(fm.mathml, fm.katex, 'formula view must include .katex-mathml for every .katex');
       assert.ok(fm.mfrac >= 1, 'formula view must render \\frac fraction structure (.mfrac) after texFix');
 
       // All 9 non-SVG structured views
@@ -484,7 +495,7 @@ test('RENDER.formula normalizes delimiters/control chars with output:html and al
         assert.ok(item, `${kind} view rendered`);
         assert.ok(item.katex >= 1, `${kind} view must render .katex nodes (got ${item.katex})`);
         assert.equal(item.errors, 0, `${kind} view must have 0 .katex-error`);
-        assert.equal(item.mathml, 0, `${kind} view must have 0 .katex-mathml`);
+        assert.equal(item.mathml, item.katex, `${kind} view must include .katex-mathml for every .katex`);
       }
 
       // Instance rows & code security boundary
@@ -840,7 +851,7 @@ test('RENDER.flow renders inline KaTeX in actors[].name and steps[].title for bo
       for (const item of res.listTitles) {
         assert.ok(item.katex >= 1, `no-actors step title should render .katex: ${JSON.stringify(item)}`);
         assert.equal(item.errors, 0, 'no-actors step title should have 0 .katex-error');
-        assert.equal(item.mathml, 0, 'no-actors step title should have 0 .katex-mathml');
+        assert.equal(item.mathml, item.katex, 'no-actors step title must include .katex-mathml for every .katex');
         assert.equal(item.imgs, 0, 'HTML tags in no-actors step title must be escaped');
       }
       assert.match(res.listTitles[1].text, /<img src=x onerror=1> &/, 'escaped HTML entities and & remain visible as text');
@@ -850,7 +861,7 @@ test('RENDER.flow renders inline KaTeX in actors[].name and steps[].title for bo
       for (const h of res.sqHeads) {
         assert.ok(h.katex >= 1, `actor header should render .katex: ${JSON.stringify(h)}`);
         assert.equal(h.errors, 0, 'actor header should have 0 .katex-error');
-        assert.equal(h.mathml, 0, 'actor header should have 0 .katex-mathml');
+        assert.equal(h.mathml, h.katex, 'actor header must include .katex-mathml for every .katex');
         assert.notEqual(h.badgeBg, 'rgba(0, 0, 0, 0)', 'outer badge span keeps background color');
         assert.equal(h.innerBg, 'rgba(0, 0, 0, 0)', 'nested KaTeX span must not inherit badge background');
         assert.equal(h.innerRadius, '0px', 'nested KaTeX span must not inherit badge border-radius');
@@ -863,9 +874,152 @@ test('RENDER.flow renders inline KaTeX in actors[].name and steps[].title for bo
       for (const item of res.sqTitles) {
         assert.ok(item.katex >= 1, `sequence step title should render .katex: ${JSON.stringify(item)}`);
         assert.equal(item.errors, 0, 'sequence step title should have 0 .katex-error');
-        assert.equal(item.mathml, 0, 'sequence step title should have 0 .katex-mathml');
+        assert.equal(item.mathml, item.katex, 'sequence step title must include .katex-mathml for every .katex');
       }
       assert.match(res.sqTitles[1].text, /& <span class="xss-probe">ok<\/span>/, 'sequence step title escapes HTML tags and &');
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('KaTeX htmlAndMathml isolates .katex-mathml from cross-formula selection, marks, notes, and historical offsets', { skip: !CHROME }, async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-mathml-sel-'));
+  try {
+    const qas = [
+      {
+        id: 'qa-math-sel',
+        at: 'Thu 2026-01-01 8:00 AM CST (UTC+08:00)',
+        q: '分式 $\\frac{a}{b}$ 与质能 $E = mc^2$',
+        // Historical mark computed against visible text only (pre-MathML)
+        marks: [{ start: 0, end: 11, text: '已知 $E=mc^2$' }],
+        blocks: [{
+          t: 'text',
+          md: '已知质能方程 $E = mc^2$ 成立，且比值 $\\frac{a}{b}$ 保持不变，结论有效。',
+        }],
+      },
+      {
+        id: 'qa-hist-note',
+        at: 'Thu 2026-01-01 8:05 AM CST (UTC+08:00)',
+        thread: 'note-hist-1',
+        anchor: { qa: 'qa-math-sel', start: 0, end: 12, text: '已知质能方程 E=mc2' },
+        q: '为什么成立？',
+        blocks: [{ t: 'text', md: '因为相对论不变性。' }],
+      },
+    ];
+    const file = buildHtml(tmpRoot, qas);
+
+    await withCdpPage(pathToFileURL(file).href, {}, async ({ ev }) => {
+      const res = await ev(`(async () => {
+        const qaEl = document.querySelector('#main .qa[data-qa="qa-math-sel"]');
+        const ans = qaEl.querySelector('.a');
+        const p = ans.querySelector('p');
+        const katexNodes = [...qaEl.querySelectorAll('.katex')];
+        const mathmlNodes = [...qaEl.querySelectorAll('.katex-mathml')];
+        const mathmlSemantics = mathmlNodes.filter((m) => m.querySelector('math semantics')).length;
+        const htmlHidden = katexNodes.filter((k) => k.querySelector('.katex-html[aria-hidden="true"]')).length;
+        const userSelectNone = mathmlNodes.every((m) => getComputedStyle(m).userSelect === 'none');
+
+        // Verify historical anchor restored on visible text without touching <math>
+        const histCmCount = ans.querySelectorAll('.cm[data-t="note-hist-1"]').length;
+        const histCmInMath = ans.querySelectorAll('.katex-mathml .cm, .katex-mathml .hl, math mark, math span').length;
+
+        // Cross-formula selection spanning "且比值 \\frac{a}{b} 保持不变"
+        const textNodes = [];
+        const tw = document.createTreeWalker(p, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+          acceptNode(n) {
+            if (n.nodeType === 1) return n.classList.contains('katex-mathml') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+            return NodeFilter.FILTER_ACCEPT;
+          },
+        });
+        for (let n = tw.nextNode(); n; n = tw.nextNode()) textNodes.push(n);
+        const beforeFrac = textNodes.find((n) => n.data.includes('且比值'));
+        const afterFrac = textNodes.find((n) => n.data.includes('保持不变'));
+        const range = document.createRange();
+        range.setStart(beforeFrac, beforeFrac.data.indexOf('且比值'));
+        range.setEnd(afterFrac, afterFrac.data.indexOf('保持不变') + 4);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        const selectedString = sel.toString();
+
+        // Trigger selection toolbar -> click "标记"
+        p.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 30));
+        const markBtn = document.querySelector('#selbar [data-sb="mark"]');
+        const markBarVisible = !!(markBtn && !document.getElementById('selbar').hidden);
+        if (markBtn) markBtn.click();
+        await new Promise((r) => setTimeout(r, 30));
+        const liveAns = document.querySelector('#main .qa[data-qa="qa-math-sel"] .a');
+        const liveP = liveAns.querySelector('p');
+        const hlCount = liveAns.querySelectorAll('mark.hl').length;
+        const hlText = [...liveAns.querySelectorAll('mark.hl')].map((el) => el.textContent).join('');
+        const tagsInMathAfterMark = liveAns.querySelectorAll('.katex-mathml mark, .katex-mathml span, math mark, math span').length;
+
+        // Re-select same cross-formula span -> click "问 Claude" (startNote)
+        const textNodes2 = [];
+        const tw2 = document.createTreeWalker(liveP, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+          acceptNode(n) {
+            if (n.nodeType === 1) return n.classList.contains('katex-mathml') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+            return NodeFilter.FILTER_ACCEPT;
+          },
+        });
+        for (let n = tw2.nextNode(); n; n = tw2.nextNode()) textNodes2.push(n);
+        const b2 = textNodes2.find((n) => n.data.includes('且比值'));
+        const a2 = textNodes2.find((n) => n.data.includes('保持不变'));
+        const r2 = document.createRange();
+        r2.setStart(b2, b2.data.indexOf('且比值'));
+        r2.setEnd(a2, a2.data.indexOf('保持不变') + 4);
+        sel.removeAllRanges();
+        sel.addRange(r2);
+        liveP.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 30));
+        const noteBtn = document.querySelector('#selbar [data-sb="note"]');
+        if (noteBtn) noteBtn.click();
+        await new Promise((r) => setTimeout(r, 30));
+        const draftQuote = document.querySelector('#rail .card.on .card-quote, #main .card.on .card-quote')?.textContent || '';
+        const liveAns2 = document.querySelector('#main .qa[data-qa="qa-math-sel"] .a');
+        const tagsInMathAfterNote = liveAns2.querySelectorAll('.katex-mathml mark, .katex-mathml span, math mark, math span').length;
+
+        return {
+          katexCount: katexNodes.length,
+          mathmlCount: mathmlNodes.length,
+          mathmlSemantics,
+          htmlHidden,
+          userSelectNone,
+          histCmCount,
+          histCmInMath,
+          selectedString,
+          markBarVisible,
+          hlCount,
+          hlText,
+          tagsInMathAfterMark,
+          draftQuote,
+          tagsInMathAfterNote,
+          overflow: document.documentElement.scrollWidth - innerWidth,
+        };
+      })()`);
+
+      assert.ok(res.katexCount >= 2, `QA answer should render .katex nodes (got ${res.katexCount})`);
+      assert.equal(res.mathmlCount, res.katexCount, 'every .katex must include .katex-mathml');
+      assert.equal(res.mathmlSemantics, res.katexCount, 'every .katex-mathml must contain <math><semantics>');
+      assert.equal(res.htmlHidden, res.katexCount, 'every .katex must mark .katex-html aria-hidden="true"');
+      assert.equal(res.userSelectNone, true, '.katex .katex-mathml must have user-select: none');
+
+      assert.ok(res.histCmCount >= 1, 'historical pre-MathML note anchor must still locate and wrap visible text');
+      assert.equal(res.histCmInMath, 0, 'historical anchors must never insert tags into .katex-mathml / <math>');
+
+      assert.equal(res.markBarVisible, true, 'selection bar must open for cross-formula selection');
+      assert.doesNotMatch(res.selectedString, /\\frac/, 'selection string must not leak raw LaTeX annotation');
+      assert.ok(res.hlCount >= 1, 'cross-formula mark must wrap visible text in <mark class="hl">');
+      assert.doesNotMatch(res.hlText, /\\frac/, 'highlighted mark text must not leak raw LaTeX annotation');
+      assert.equal(res.tagsInMathAfterMark, 0, 'wrapRange for marks must never insert <mark> inside <math>');
+
+      assert.ok(res.draftQuote.includes('且比值') && res.draftQuote.includes('保持不变'), `note quote should include surrounding text: ${res.draftQuote}`);
+      assert.doesNotMatch(res.draftQuote, /\\frac/, 'note anchor quote must not leak raw LaTeX annotation');
+      assert.doesNotMatch(res.draftQuote, /ab.*ab/s, 'note anchor quote must not duplicate MathML formula text');
+      assert.equal(res.tagsInMathAfterNote, 0, 'wrapRange for notes must never insert <span> inside <math>');
+      assert.ok(res.overflow <= 0, 'page must have zero horizontal overflow');
     });
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });

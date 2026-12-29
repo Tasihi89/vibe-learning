@@ -242,10 +242,10 @@ jobs:
             if (mine) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
             else await github.rest.issues.createComment({ owner, repo, issue_number: number, body });
 
-  # 轻量汇总作业：保留 eval 检查名与 success 语义，兼容 stitch-auto-merge 与分支保护；无密钥、不检出代码
+  # 轻量汇总作业：保留 eval 检查名与 success 语义，兼容 stitch-auto-merge 与分支保护；整次运行被取消时同步取消，不拉起新 runner；无密钥、不检出代码
   eval:
     needs: [gate, live-eval]
-    if: always() && (needs.gate.result != 'success' || needs.gate.outputs.eligible == 'true')
+    if: ${{ !cancelled() && (needs.gate.result != 'success' || needs.gate.outputs.eligible == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

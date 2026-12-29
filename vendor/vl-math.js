@@ -776,7 +776,7 @@
         out += katex.renderToString(src, {
           throwOnError: true,
           displayMode: DISPLAY_ENV_RE.test(src),
-          output: 'html',
+          output: 'htmlAndMathml',
           strict: 'ignore',
         });
       } catch {

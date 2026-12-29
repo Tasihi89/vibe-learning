@@ -275,7 +275,7 @@
       const html = window.katex.renderToString(src, {
         throwOnError: true,
         displayMode: effectiveDisplay,
-        output: 'html', /* 不带 MathML：选中、备注取到的字就是看到的字 */
+        output: 'htmlAndMathml', /* 输出 MathML 语义树供屏幕阅读器朗读，选区与备注文本通过 CSS 与 JS 遍历层隔离 .katex-mathml */
         strict: 'ignore',
       });
       if (typeof html === 'string' && html.length > 0) katexCacheSet(cacheKey, html);
