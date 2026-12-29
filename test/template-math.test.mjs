@@ -126,9 +126,9 @@ test('VLSvg.inlineMathHTML 强制行内模式、安全转义 XSS 并降级坏公
   assert.doesNotMatch(h1, /katex-display/);
   assert.doesNotMatch(h1, /katex-error/);
 
-  // \begin{align} 等 display-only 环境在 inlineMathHTML 下不得触发 displayMode: true，应安全降级为 .math-fallback
-  const hEnv = VLSvg.inlineMathHTML('推导 \\begin{align}a &= b\\end{align} 与 $x^2$');
-  assert.doesNotMatch(hEnv, /katex-display/, 'inlineMathHTML 不得为 \\begin{align} 输出块级 .katex-display');
+  // \begin{align} 等 display-only 环境在 allowDisplay: false（template.html mathText 使用的强行内模式）下不得触发 displayMode: true，应安全降级为 .math-fallback
+  const hEnv = VLSvg.inlineMathHTML('推导 \\begin{align}a &= b\\end{align} 与 $x^2$', { allowDisplay: false });
+  assert.doesNotMatch(hEnv, /katex-display/, 'inlineMathHTML(allowDisplay: false) 不得为 \\begin{align} 输出块级 .katex-display');
   assert.doesNotMatch(hEnv, /katex-error/);
   assert.doesNotMatch(hEnv, /VLMATHx\d+x/);
   assert.match(hEnv, /class="math-fallback"/);

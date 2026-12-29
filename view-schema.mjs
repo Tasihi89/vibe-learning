@@ -304,6 +304,15 @@ export function validateStructuredView(block, opts = {}) {
         if (!validObjs.every((it) => isFiniteNumeric(it.value))) {
           warn('items 每项的 value 必须是有限数值');
         }
+        if (block.log) {
+          const finiteVals = validObjs.filter((it) => isFiniteNumeric(it.value)).map((it) => Number(it.value));
+          const nonPosCount = finiteVals.filter((n) => n <= 0).length;
+          if (nonPosCount === finiteVals.length) {
+            bad('对数刻度（log: true）要求 items[].value 必须大于 0');
+          } else if (nonPosCount > 0) {
+            warn('对数刻度（log: true）存在小于等于 0 的 value，将被截断处理');
+          }
+        }
       }
     }
   } else if (k === 'formula') {

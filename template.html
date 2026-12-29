@@ -505,11 +505,16 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .tl b { font-weight: 650; }
 
 /* scale：尺度 */
-.sc { display: flex; flex-direction: column; gap: 8px; }
-.sc-r { display: grid; grid-template-columns: minmax(80px, 160px) minmax(0, 1fr) auto; gap: 10px; align-items: center; font-size: 14px; }
-.sc-bar { height: 12px; border-radius: 99px; background: var(--code-bg); overflow: hidden; }
-.sc-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
-.sc-v { font: 12.5px/1 var(--f-mono); color: var(--ink-2); white-space: nowrap; }
+.sc { display: grid; grid-template-columns: minmax(80px, 160px) minmax(0, 1fr) auto; gap: 8px 10px; align-items: center; font-size: 14px; }
+.sc-r { display: contents; }
+.sc-bar { position: relative; height: 12px; border-radius: 99px; background: var(--code-bg); overflow: hidden; }
+.sc-bar i { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--accent); }
+.sc-bar.bi i { position: absolute; top: 0; }
+.sc-bar i.pos { border-radius: 0 99px 99px 0; }
+.sc-bar i.neg { background: var(--r-contrast); border-radius: 99px 0 0 99px; }
+.sc-bar i.zero { width: 4px; background: var(--rule-ui); transform: translateX(-50%); border-radius: 99px; }
+.sc-axis { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--rule-ui); transform: translateX(-50%); pointer-events: none; z-index: 1; }
+.sc-v { font: 12.5px/1 var(--f-mono); color: var(--ink-2); white-space: nowrap; text-align: right; }
 
 /* formula：公式 */
 .fm { overflow-x: auto; font-size: 1.15em; padding: 6px 0; text-align: center; }
@@ -851,8 +856,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const renderKatex = (tex, opts) => (VLS ? VLS.renderKatex(tex, opts) : null);
   const mathOut = (text, opts) => (VLS ? VLS.mathOut(text, opts) : { text: String(text == null ? '' : text), box: [] });
   const mathIn = (html, box) => (VLS ? VLS.mathIn(html, box) : String(html == null ? '' : html));
-  const inlineMathHTML = (t) => (VLS ? VLS.inlineMathHTML(t) : esc(t));
-  const mathText = (t) => inlineMathHTML(t);
+  const inlineMathHTML = (t, opts) => (VLS ? VLS.inlineMathHTML(t, opts) : esc(t));
+  const mathText = (t) => inlineMathHTML(t, { allowDisplay: false });
   function md(src) {
     const raw = String(src == null ? '' : src);
     const { text, box } = mathOut(raw);
@@ -997,15 +1002,50 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       return '<ol class="tl">' + objArr(v.events, 12).map((e) => '<li><span class="when">' + mathText(e.when) + '</span><div><b>' + mathText(e.what) + '</b>' + note(e.note) + '</div></li>').join('') + '</ol>';
     },
     scale(v) {
-      const items = objArr(v.items, 10).map((it) => Object.assign({}, it, { value: Number(it.value) || 0 }));
-      const t = v.log ? (x) => Math.log10(Math.max(x, 1e-12)) : (x) => x;
-      const vals = items.map((it) => t(it.value));
-      const max = Math.max(...vals, 0);
-      const min = v.log ? (vals.length ? Math.min(...vals) : 0) : 0;
-      const w = (x) => (max === min ? 100 : 6 + ((x - min) / (max - min)) * 94);
+      const items = objArr(v.items, 10).map((it) => {
+        const n = Number(it.value);
+        return Object.assign({}, it, { value: Number.isFinite(n) ? n : 0 });
+      });
+      const clampPct = (p) => Math.max(0, Math.min(100, Number.isFinite(p) ? p : 0));
       const fmt = (x) => (Math.abs(x) >= 1e5 || (Math.abs(x) < 1e-3 && x !== 0) ? x.toExponential(1) : String(Math.round(x * 1000) / 1000));
-      return '<div class="sc">' + items.map((it, i) => '<div class="sc-r"><span>' + mathText(it.name) + '</span><span class="sc-bar"><i style="width:' + w(vals[i]).toFixed(1) + '%"></i></span><span class="sc-v">' + mathText(it.label || fmt(it.value) + (v.unit ? ' ' + v.unit : '')) + '</span></div>').join('') + '</div>' +
-        (v.log ? '<p class="hint">对数刻度：每长一截是十倍。</p>' : '');
+      const row = (it, bar) => '<div class="sc-r"><span>' + mathText(it.name) + '</span>' + bar + '<span class="sc-v">' + mathText(it.label || fmt(it.value) + (v.unit ? ' ' + v.unit : '')) + '</span></div>';
+      if (v.log) {
+        const vals = items.map((it) => Math.log10(Math.max(it.value, 1e-12)));
+        const min = vals.length ? Math.min(...vals) : 0;
+        const max = vals.length ? Math.max(...vals) : 0;
+        const w = (x) => clampPct(max === min ? 100 : 6 + ((x - min) / (max - min)) * 94);
+        return '<div class="sc">' + items.map((it, i) => row(it, '<span class="sc-bar"><i style="width:' + w(vals[i]).toFixed(1) + '%"></i></span>')).join('') + '</div><p class="hint">对数刻度：每长一截是十倍。</p>';
+      }
+      const vals = items.map((it) => it.value);
+      const domainMin = Math.min(...vals, 0);
+      const domainMax = Math.max(...vals, 0);
+      if (domainMin < 0) {
+        const span = domainMax - domainMin;
+        const zeroPos = clampPct((-domainMin / span) * 100);
+        const axis = '<span class="sc-axis" style="left:' + zeroPos.toFixed(1) + '%"></span>';
+        return '<div class="sc">' + items.map((it) => {
+          const x = it.value;
+          let bar;
+          if (x > 0) {
+            const left = zeroPos;
+            const width = clampPct(Math.min((x / span) * 100, 100 - left));
+            bar = '<i class="pos" style="left:' + left.toFixed(1) + '%;width:' + width.toFixed(1) + '%"></i>';
+          } else if (x < 0) {
+            const rawW = clampPct((-x / span) * 100);
+            const width = clampPct(Math.min(rawW, zeroPos));
+            const left = clampPct(zeroPos - width);
+            bar = '<i class="neg" style="left:' + left.toFixed(1) + '%;width:' + width.toFixed(1) + '%"></i>';
+          } else {
+            bar = '<i class="zero" style="left:' + zeroPos.toFixed(1) + '%"></i>';
+          }
+          return row(it, '<span class="sc-bar bi">' + axis + bar + '</span>');
+        }).join('') + '</div>';
+      }
+      if (domainMax === 0) {
+        return '<div class="sc">' + items.map((it) => row(it, '<span class="sc-bar bi"><i class="zero" style="left:0%"></i></span>')).join('') + '</div>';
+      }
+      const w = (x) => clampPct(6 + (x / domainMax) * 94);
+      return '<div class="sc">' + items.map((it, i) => row(it, '<span class="sc-bar"><i style="width:' + w(vals[i]).toFixed(1) + '%"></i></span>')).join('') + '</div>';
     },
     // 一步步的图：「上一步」「下一步」翻，每一步上面一两句说明。两种：
     // 课程笔记里一步一张图（steps 里每步有 svg）；页面上 AI 的回答只画一张完整的图（v.svg），

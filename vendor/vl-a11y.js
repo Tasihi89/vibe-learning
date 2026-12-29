@@ -113,9 +113,177 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => bindSkipLinks(document), { once: true });
   else bindSkipLinks(document);
 
-  // ---------- 共享 SMIL / 脉冲动效控制器：跟随系统的「减少动态效果」 ----------
+  // ---------- 共享 SMIL / 脉冲动效控制器：跟随系统「减少动态效果」+ 持续 SMIL 按图暂停/播放（WCAG 2.2 SC 2.2.2） ----------
   const SMIL_SEL = 'animate, animateTransform';
   const PULSE_SEL = '[data-anim="pulse"], [data-motion="pulse"]';
+  const PERSISTENT_SMIL_MS = 5000;
+  let figureEscapeBound = false;
+  const activeMotionControllers = new Set();
+
+  function parseSmilTimeMs(raw, allowZero) {
+    const s = String(raw == null ? '' : raw).trim().toLowerCase();
+    if (!s) return null;
+    if (s === 'indefinite') return Infinity;
+    const m = /^(\+?)(\d+(?:\.\d+)?|\.\d+)\s*(ms|s|min|h)?$/.exec(s);
+    if (m) {
+      const n = parseFloat(m[2]);
+      if (!Number.isFinite(n) || (allowZero ? n < 0 : n <= 0)) return null;
+      const u = m[3] || 's';
+      return u === 'ms' ? n : u === 's' ? n * 1000 : u === 'min' ? n * 60000 : n * 3600000;
+    }
+    const clk = /^(?:(\d+):)?(\d{1,2}):(\d{1,2}(?:\.\d+)?)$/.exec(s);
+    if (clk) {
+      const ms = ((clk[1] ? Number(clk[1]) : 0) * 3600 + Number(clk[2]) * 60 + Number(clk[3])) * 1000;
+      return Number.isFinite(ms) && (allowZero ? ms >= 0 : ms > 0) ? ms : null;
+    }
+    return null;
+  }
+
+  function parseSmilBeginMaxMs(raw) {
+    const s = String(raw == null ? '' : raw).trim();
+    if (!s) return { autoStarts: true, maxMs: 0, unknown: false };
+    const parts = s.split(';').map((p) => p.trim()).filter(Boolean);
+    if (!parts.length) return { autoStarts: true, maxMs: 0, unknown: false };
+    let autoStarts = false;
+    let maxMs = 0;
+    let unknown = false;
+    for (const part of parts) {
+      if (part.toLowerCase() === 'indefinite') continue;
+      const ms = parseSmilTimeMs(part, true);
+      if (ms == null) {
+        unknown = true;
+        autoStarts = true;
+      } else if (Number.isFinite(ms)) {
+        autoStarts = true;
+        if (ms > maxMs) maxMs = ms;
+      }
+    }
+    return { autoStarts, maxMs, unknown };
+  }
+
+  function hasPersistentSmil(svg) {
+    if (!svg || !svg.querySelectorAll) return false;
+    const nodes = svg.querySelectorAll(SMIL_SEL);
+    if (!nodes.length) return false;
+    for (const node of nodes) {
+      const beginInfo = parseSmilBeginMaxMs(node.getAttribute('begin'));
+      if (!beginInfo.autoStarts) continue;
+      const rcRaw = String(node.getAttribute('repeatCount') || '').trim().toLowerCase();
+      if (rcRaw === 'indefinite') return true;
+      let repeat = 1;
+      if (rcRaw) {
+        const parsed = parseFloat(rcRaw);
+        if (!Number.isFinite(parsed) || parsed <= 0) return true;
+        repeat = parsed;
+      }
+      const durMs = parseSmilTimeMs(node.getAttribute('dur'), false);
+      if (durMs === Infinity || durMs == null) return true;
+      if (beginInfo.unknown) return true;
+      if (beginInfo.maxMs + durMs * repeat > PERSISTENT_SMIL_MS) return true;
+    }
+    return false;
+  }
+
+  function getFigureTitle(svg, host) {
+    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    if (host) {
+      if (host.classList && host.classList.contains('mw')) {
+        const b = host.querySelector('.model b');
+        const bt = clean(b && b.textContent);
+        if (bt) return bt;
+        const link = host.querySelector('a.model');
+        const lt = clean(link && link.getAttribute('title'));
+        if (lt) return lt;
+      }
+      const cap = host.querySelector(':scope > .vt');
+      const ct = clean(cap && cap.textContent);
+      if (ct) return ct;
+      const aria = clean(host.getAttribute && host.getAttribute('aria-label'));
+      if (aria) return aria;
+    }
+    if (svg) {
+      for (const child of svg.children) {
+        if (child.tagName && child.tagName.toLowerCase() === 'title') {
+          const tt = clean(child.textContent);
+          if (tt) return tt;
+          break;
+        }
+      }
+    }
+    return '示意图';
+  }
+
+  function resolveFigureHost(svg) {
+    if (!svg || !svg.closest) return null;
+    const dw = svg.closest('.dw');
+    if (!dw) return null;
+    return dw.closest('.mw') || dw.closest('.st-frame') || dw.closest('.view-fig') || dw.parentElement;
+  }
+
+  function createFigureMotionButton() {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'vl-fig-motion-btn';
+    btn.setAttribute('aria-pressed', 'false');
+
+    const pauseSvg = document.createElementNS(SVG_NS, 'svg');
+    pauseSvg.setAttribute('class', 'vl-ico-pause');
+    pauseSvg.setAttribute('viewBox', '0 0 24 24');
+    pauseSvg.setAttribute('width', '14');
+    pauseSvg.setAttribute('height', '14');
+    pauseSvg.setAttribute('aria-hidden', 'true');
+    const r1 = document.createElementNS(SVG_NS, 'rect');
+    r1.setAttribute('x', '6');
+    r1.setAttribute('y', '5');
+    r1.setAttribute('width', '4');
+    r1.setAttribute('height', '14');
+    r1.setAttribute('rx', '1');
+    r1.setAttribute('fill', 'currentColor');
+    const r2 = document.createElementNS(SVG_NS, 'rect');
+    r2.setAttribute('x', '14');
+    r2.setAttribute('y', '5');
+    r2.setAttribute('width', '4');
+    r2.setAttribute('height', '14');
+    r2.setAttribute('rx', '1');
+    r2.setAttribute('fill', 'currentColor');
+    pauseSvg.appendChild(r1);
+    pauseSvg.appendChild(r2);
+
+    const playSvg = document.createElementNS(SVG_NS, 'svg');
+    playSvg.setAttribute('class', 'vl-ico-play');
+    playSvg.setAttribute('viewBox', '0 0 24 24');
+    playSvg.setAttribute('width', '14');
+    playSvg.setAttribute('height', '14');
+    playSvg.setAttribute('aria-hidden', 'true');
+    const tri = document.createElementNS(SVG_NS, 'polygon');
+    tri.setAttribute('points', '8,5 19,12 8,19');
+    tri.setAttribute('fill', 'currentColor');
+    playSvg.appendChild(tri);
+
+    btn.appendChild(pauseSvg);
+    btn.appendChild(playSvg);
+    return btn;
+  }
+
+  function bindFigureEscapeGlobal() {
+    if (figureEscapeBound) return;
+    figureEscapeBound = true;
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (window.VLOverlay && window.VLOverlay.top()) return;
+      if (tooltipEl && !tooltipEl.hidden) return;
+      const active = document.activeElement;
+      if (!active || active.nodeType !== 1) return;
+      const host = active.closest ? active.closest('.vl-fig-motion-host') : null;
+      if (!host) return;
+      for (const ctrl of activeMotionControllers) {
+        if (ctrl.pauseHostIfPlaying(host)) {
+          e.preventDefault();
+          return;
+        }
+      }
+    }, false);
+  }
 
   function initMotionControl(options) {
     const opts = options || {};
@@ -123,25 +291,105 @@
     const onChange = typeof opts.onChange === 'function' ? opts.onChange : null;
     const rmq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
     let reduced = !!(rmq && rmq.matches);
+    let manualPaused = new WeakMap();
+    const svgToBtn = new WeakMap();
+    const hostToSvg = new WeakMap();
     // 以前有「暂停动画」按钮，点过的人浏览器里还存着这一条：清掉，不然动画一直停着又没处恢复
     try { localStorage.removeItem('vl-motion-paused'); } catch { /* 隐私模式 */ }
 
+    bindTooltips(document);
+    bindFigureEscapeGlobal();
+
     const isPaused = () => reduced;
 
-    function syncSvg(svg, paused) {
-      if (!svg || !svg.querySelector || !svg.querySelector(SMIL_SEL)) return;
-      try {
-        if (paused) {
-          if (typeof svg.pauseAnimations === 'function') svg.pauseAnimations();
-          if (typeof svg.setCurrentTime === 'function') svg.setCurrentTime(0);
-          svg.dataset.smilPaused = '1';
-        } else {
-          if (svg.dataset.smilPaused === '1' || (typeof svg.animationsPaused === 'function' && svg.animationsPaused())) {
-            if (typeof svg.unpauseAnimations === 'function') svg.unpauseAnimations();
+    function updateButtonState(btn, svg, host, paused) {
+      if (!btn) return;
+      const title = getFigureTitle(svg, host);
+      setPressed(btn, paused);
+      btn.setAttribute('aria-label', paused ? ('播放「' + title + '」动画') : ('暂停「' + title + '」动画'));
+      btn.setAttribute('data-tip', paused ? '播放动画' : '暂停动画');
+    }
+
+    function applySvgState(svg, paused, resetToZero) {
+      if (!svg) return;
+      const dw = svg.closest ? svg.closest('.dw') : null;
+      const host = resolveFigureHost(svg);
+      if (svg.querySelector && svg.querySelector(SMIL_SEL)) {
+        try {
+          if (paused) {
+            if (typeof svg.pauseAnimations === 'function') svg.pauseAnimations();
+            if (resetToZero && typeof svg.setCurrentTime === 'function') svg.setCurrentTime(0);
+            svg.dataset.smilPaused = '1';
+          } else {
+            if (svg.dataset.smilPaused === '1' || (typeof svg.animationsPaused === 'function' && svg.animationsPaused())) {
+              if (typeof svg.unpauseAnimations === 'function') svg.unpauseAnimations();
+            }
+            delete svg.dataset.smilPaused;
           }
-          delete svg.dataset.smilPaused;
-        }
-      } catch { /* 浏览器不支持 SMIL 控制接口时忽略 */ }
+        } catch { /* 浏览器不支持 SMIL 控制接口时忽略 */ }
+      }
+      if (dw) {
+        dw.classList.toggle('vl-fig-paused', paused);
+        dw.querySelectorAll(PULSE_SEL).forEach((el) => {
+          if (el.closest('.st, .st-pic')) {
+            if (paused) el.classList.remove('st-pulse-on');
+          } else {
+            el.classList.toggle('st-pulse-on', !paused);
+          }
+        });
+      }
+      const btn = svgToBtn.get(svg);
+      if (btn) updateButtonState(btn, svg, host, paused);
+    }
+
+    function setFigurePaused(svg, paused, announceChange) {
+      if (!svg) return;
+      manualPaused.set(svg, !!paused);
+      applySvgState(svg, !!paused, false);
+      if (announceChange) {
+        const host = resolveFigureHost(svg);
+        const title = getFigureTitle(svg, host);
+        announce(paused ? ('已暂停「' + title + '」动画') : ('已恢复播放「' + title + '」动画'), {
+          key: 'vl-fig-motion',
+          force: true,
+        });
+      }
+    }
+
+    function ensureFigureControl(svg) {
+      if (!hasPersistentSmil(svg)) return null;
+      const host = resolveFigureHost(svg);
+      if (!host) return null;
+      host.classList.add('vl-fig-motion-host');
+      if (host.classList.contains('view-fig')) {
+        host.classList.toggle('vl-fig-no-title', !host.querySelector(':scope > .vt'));
+      }
+      hostToSvg.set(host, svg);
+
+      let btn = svgToBtn.get(svg);
+      if (btn && btn.isConnected && btn.parentElement === host) return btn;
+
+      const existing = host.querySelector(':scope > .vl-fig-motion-btn');
+      if (existing) existing.remove();
+
+      btn = createFigureMotionButton();
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const curPaused = manualPaused.has(svg) ? manualPaused.get(svg) : reduced;
+        setFigurePaused(svg, !curPaused, true);
+      });
+      host.appendChild(btn);
+      svgToBtn.set(svg, btn);
+      return btn;
+    }
+
+    function syncSvg(svg) {
+      if (!svg || !svg.querySelector) return;
+      ensureFigureControl(svg);
+      const hasOverride = manualPaused.has(svg);
+      const paused = hasOverride ? manualPaused.get(svg) : reduced;
+      applySvgState(svg, paused, !hasOverride && reduced);
     }
 
     function sync(scope) {
@@ -150,23 +398,42 @@
         document.documentElement.classList.toggle('vl-motion-paused', reduced);
       }
       if (target && target.nodeType === 1 && target.tagName && target.tagName.toLowerCase() === 'svg') {
-        syncSvg(target, reduced);
+        syncSvg(target);
       } else if (target && target.querySelectorAll) {
-        target.querySelectorAll('.dw svg').forEach((svg) => syncSvg(svg, reduced));
+        target.querySelectorAll('.dw > svg').forEach((svg) => syncSvg(svg));
         target.querySelectorAll(PULSE_SEL).forEach((el) => {
           if (el.closest('.st, .st-pic')) {
             if (reduced) el.classList.remove('st-pulse-on');
-          } else if (el.closest('.dw')) {
-            el.classList.toggle('st-pulse-on', !reduced);
+          } else {
+            const dw = el.closest('.dw');
+            if (dw) {
+              const svg = dw.querySelector(':scope > svg');
+              const paused = svg && manualPaused.has(svg) ? manualPaused.get(svg) : reduced;
+              el.classList.toggle('st-pulse-on', !paused);
+            }
           }
         });
       }
       return reduced;
     }
 
+    function pauseHostIfPlaying(host) {
+      if (!host) return false;
+      const svg = hostToSvg.get(host);
+      if (!svg || !svg.isConnected) return false;
+      const curPaused = manualPaused.has(svg) ? manualPaused.get(svg) : reduced;
+      if (curPaused) return false;
+      setFigurePaused(svg, true, true);
+      return true;
+    }
+
+    const controllerEntry = { pauseHostIfPlaying };
+    activeMotionControllers.add(controllerEntry);
+
     const onRmChange = (e) => {
       const prev = reduced;
       reduced = !!(e ? e.matches : (rmq && rmq.matches));
+      manualPaused = new WeakMap();
       sync(root);
       if (prev !== reduced && onChange) {
         try { onChange(reduced); } catch { /* ignore */ }
