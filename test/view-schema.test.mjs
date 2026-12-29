@@ -1146,3 +1146,95 @@ test('checkTopic() validates KaTeX syntax across text, fold, structured views, a
   assert.equal(missingRes.warnings.filter((w) => w.includes('LaTeX 公式语法错误')).length, 0);
 });
 
+test('validateStructuredView: scale log mode rejects all non-positive values, warns on partial non-positive, and allows sub-1 positives and signed linear values', () => {
+  // 1. log: true with all non-positive values -> ok: false (error)
+  const allNonPos = validateStructuredView({
+    t: 'view',
+    kind: 'scale',
+    title: '非法对数全非正',
+    log: true,
+    items: [
+      { name: '负项', value: -10 },
+      { name: '零项', value: 0 },
+    ],
+  });
+  assert.equal(allNonPos.ok, false);
+  assert.ok(allNonPos.errors.some((e) => e.includes('log: true') && e.includes('大于 0')), `Expected log > 0 error, got: ${JSON.stringify(allNonPos.errors)}`);
+
+  const allNegLog = validateStructuredView({
+    t: 'view',
+    kind: 'scale',
+    title: '非法对数全负',
+    log: true,
+    items: [
+      { name: '弱', value: -90 },
+      { name: '强', value: -1 },
+    ],
+  });
+  assert.equal(allNegLog.ok, false);
+  assert.ok(allNegLog.errors.length > 0);
+
+  // 2. log: true with partial non-positive values -> ok: true with warning
+  const partialNonPos = validateStructuredView({
+    t: 'view',
+    kind: 'scale',
+    title: '部分非正对数',
+    log: true,
+    items: [
+      { name: '零值', value: 0 },
+      { name: '正值', value: 0.01 },
+    ],
+  });
+  assert.equal(partialNonPos.ok, true);
+  assert.deepEqual(partialNonPos.errors, []);
+  assert.ok(partialNonPos.warnings.some((w) => w.includes('log: true') && w.includes('小于等于 0')), `Expected log non-positive warning, got: ${JSON.stringify(partialNonPos.warnings)}`);
+
+  // 3. log: true with all sub-1 positive values -> ok: true, no warnings
+  const subOneLog = validateStructuredView({
+    t: 'view',
+    kind: 'scale',
+    title: '微观概率对比',
+    log: true,
+    items: [
+      { name: '万分之一', value: 0.0001 },
+      { name: '千分之一', value: 0.001 },
+      { name: '百分之一', value: 0.01 },
+    ],
+  });
+  assert.equal(subOneLog.ok, true);
+  assert.deepEqual(subOneLog.errors, []);
+  assert.deepEqual(subOneLog.warnings, []);
+
+  // 4. linear mode with mixed positive/negative and all-negative values -> ok: true, no warnings
+  const mixedLinear = validateStructuredView({
+    t: 'view',
+    kind: 'scale',
+    title: '温度对比',
+    unit: '°C',
+    items: [
+      { name: '液氮沸点', value: -196 },
+      { name: '冰点', value: 0 },
+      { name: '沸点', value: 100 },
+    ],
+  });
+  assert.equal(mixedLinear.ok, true);
+  assert.deepEqual(mixedLinear.errors, []);
+  assert.deepEqual(mixedLinear.warnings, []);
+
+  const allNegLinear = validateStructuredView({
+    t: 'view',
+    kind: 'scale',
+    title: '信号强度对比',
+    unit: 'dBm',
+    items: [
+      { name: '极弱', value: -90 },
+      { name: '中等', value: -20 },
+      { name: '强', value: -1 },
+    ],
+  });
+  assert.equal(allNegLinear.ok, true);
+  assert.deepEqual(allNegLinear.errors, []);
+  assert.deepEqual(allNegLinear.warnings, []);
+});
+
+
