@@ -167,6 +167,9 @@ function formatRepairContext(context) {
   if (context.retell) {
     parts.push('【复述检验场景】\n学习者正在用自己的话复述模型。配图须遵循双图模型对比规范：第一张画他讲的模型（讲错处用红色 var(--r-contrast) 标出，漏掉处画虚线空框），第二张在他那张基础上改出正确模型（改动处用黄色 var(--marker) 或主色 var(--accent) 点出）；若全讲对则只画一张。');
   }
+  if (context.detailMode === true && context.card !== true && !context.retell) {
+    parts.push('【深度细说模式（图简文详）】\n学习者明确要求细说或展开案例。必须保持 SVG 图内标签与 `<g data-say>` 简短清晰，将原本超长的详细讲解与案例步骤迁移到 `steps[].md`（图外 `.st-frame`），禁止直接删减或丢弃关键案例细节。');
+  }
   if (str(context.brief)) {
     parts.push('【主题底稿（画面约定与背景）】\n' + clip(context.brief, BRIEF_CHARS));
   }
@@ -201,6 +204,7 @@ function validateNonViewBlock(cand, where) {
 // 修一块（坏图，或解析不了 / 没写完的一块）的提示词：只给这一块的原文、具体的错、问题和前后的话
 export function buildBlockRepairPrompt({ question = '', before = '', after = '', blockRaw = '', errors = [], kind = 'view', attempt = 1, ordinal = 1, context = null } = {}) {
   const isCard = !!(context && context.card === true);
+  const isDetail = !!(context && context.detailMode === true && !isCard && !context.retell);
   const ctxBlock = formatRepairContext(context);
   const what = kind === 'view' ? '第 ' + ordinal + ' 张图' : '第 ' + ordinal + ' 块';
   return (
@@ -216,6 +220,9 @@ export function buildBlockRepairPrompt({ question = '', before = '', after = '',
     (kind === 'view'
       ? '- 还是 {"t":"view",…} 块，保持原来的 kind、title 和画面意思（图讲的东西不变），只改出问题的地方。\n'
       : '- 原来是什么块就还是什么块（text 还是 text，fold 还是 fold，view 还是 view），内容意思不变，只把 JSON 与 LaTeX 数学公式写对、写完整。\n') +
+    (isDetail && kind === 'view'
+      ? `- 深度细说修复原则：若因图内标签或 \`data-say\` 旁白超长未通过校验，请精简图内标签与 \`<g data-say>\`（每页 ≤${MAX_SAY_UNITS_PER_STEP} 字），并将详细讲解移至 \`steps[].md\`、保留案例细节，禁止直接删除关键步骤。\n`
+      : '') +
     viewRules(isCard) + '\n'
   );
 }
