@@ -44,6 +44,10 @@ test('VLMath.inlineMathHTML 渲染行内公式、强制 displayMode: false 并�
   // 基本行内公式 $...$ 与 \(...\)
   const emc2 = VLMath.inlineMathHTML('质能方程 $E = mc^2$ 与 \\(\\alpha + \\beta\\)', { katex });
   assert.match(emc2, /class="katex"/);
+  assert.match(emc2, /class="katex-mathml"/);
+  assert.match(emc2, /<math\b/);
+  assert.match(emc2, /<semantics>/);
+  assert.match(emc2, /class="katex-html"[^>]*aria-hidden="true"/);
   assert.doesNotMatch(emc2, /katex-display/);
   assert.doesNotMatch(emc2, /katex-error/);
   assert.ok(emc2.includes('质能方程 ') && emc2.includes(' 与 '));
@@ -253,7 +257,37 @@ async function browser(t) {
     source: "try { localStorage.setItem('vl-tour-home', '1'); localStorage.setItem('vl-tour-learn', '1'); } catch {}",
   });
   return {
+    send,
     run,
+    async axSubtree(selector) {
+      await send('Accessibility.enable');
+      const evalRes = await send('Runtime.evaluate', { expression: `document.querySelector(${JSON.stringify(selector)})` });
+      const objectId = evalRes.result && evalRes.result.objectId;
+      if (!objectId) return null;
+      const { node: domNode } = await send('DOM.describeNode', { objectId });
+      const { nodes } = await send('Accessibility.getFullAXTree');
+      const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+      const root = nodes.find((n) => n.backendDOMNodeId === domNode.backendNodeId);
+      if (!root) return null;
+      let mathNodes = 0;
+      const texts = [];
+      const walk = (n) => {
+        if (!n) return;
+        if (!n.ignored) {
+          const role = n.role && n.role.value;
+          if (role === 'MathMLMath') mathNodes++;
+          if (role === 'StaticText' && n.name && n.name.value) texts.push(n.name.value);
+        }
+        for (const cid of (n.childIds || [])) walk(byId.get(cid));
+      };
+      walk(root);
+      return {
+        role: root.role && root.role.value,
+        name: root.name ? String(root.name.value || '') : '',
+        mathNodes,
+        text: texts.join('').normalize('NFKC'),
+      };
+    },
     async until(expr) {
       for (let i = 0; i < 100; i++) {
         if (await run(`!!(${expr})`)) return;
@@ -292,11 +326,18 @@ test('真浏览器：首页项目卡片、课程卡片、课程详情页与思�
     const delBtn = document.querySelector('#list .pdel');
     const titleB = projCard.querySelector('b');
     const titleKatex = titleB.querySelector('.katex');
+    const allKatex = [...document.querySelectorAll('.katex')];
+    const allMathml = [...document.querySelectorAll('.katex .katex-mathml')];
     return {
       xss: window.__xss ?? null,
       injectedNodes: document.querySelectorAll('#list img, #list script, #mlist img, #mlist script').length,
       katexErrors: document.querySelectorAll('.katex-error').length,
       katexDisplay: document.querySelectorAll('#list .katex-display, #mlist .katex-display').length,
+      katexCount: allKatex.length,
+      mathmlCount: allMathml.length,
+      mathmlSemanticsCount: allMathml.filter((m) => m.querySelector('math semantics')).length,
+      htmlHiddenCount: allKatex.filter((k) => k.querySelector('.katex-html[aria-hidden="true"]')).length,
+      mathmlUserSelectNone: allMathml.every((m) => getComputedStyle(m).userSelect === 'none'),
       projTitleKatex: !!titleKatex,
       projDescKatex: !!projCard.querySelector('p .katex'),
       projTitleColorMatches: titleKatex ? getComputedStyle(titleKatex).color === getComputedStyle(titleB).color : false,
@@ -322,7 +363,19 @@ test('真浏览器：首页项目卡片、课程卡片、课程详情页与思�
   assert.equal(homeInfo.modelProjKatex, true, '思维模型来源项目名应渲染 KaTeX');
   assert.equal(homeInfo.modelTitleAttr, '质能图 $E = mc^2$', 'title 属性应保持纯文本');
   assert.equal(homeInfo.delAttr, 'relativity', 'data-del 属性应保持纯文本');
+  assert.ok(homeInfo.katexCount > 0, '首页应包含 KaTeX 公式');
+  assert.equal(homeInfo.mathmlCount, homeInfo.katexCount, '首页每个 .katex 均应包含 .katex-mathml');
+  assert.equal(homeInfo.mathmlSemanticsCount, homeInfo.katexCount, '首页每个 .katex-mathml 均应包含 <math><semantics>');
+  assert.equal(homeInfo.htmlHiddenCount, homeInfo.katexCount, '首页每个 .katex 均应包含 aria-hidden="true" 的 .katex-html');
+  assert.equal(homeInfo.mathmlUserSelectNone, true, '首页 .katex .katex-mathml 的 user-select 应为 none');
   assert.ok(homeInfo.overflow <= 0, '首页不应横向溢出');
+
+  const projLinkAx = await b.axSubtree('#list .pw .proj');
+  const stackLinkAx = await b.axSubtree('#list .proj.stack');
+  const modelLinkAx = await b.axSubtree('#mlist .model');
+  assert.ok(projLinkAx && projLinkAx.mathNodes >= 1 && projLinkAx.text.includes('E=mc2'), `项目卡片链接无障碍树应包含公式语义，实得: ${JSON.stringify(projLinkAx)}`);
+  assert.ok(stackLinkAx && stackLinkAx.mathNodes >= 1 && stackLinkAx.text.includes('ψ'), `课程叠放卡片链接无障碍树应包含公式语义，实得: ${JSON.stringify(stackLinkAx)}`);
+  assert.ok(modelLinkAx && modelLinkAx.mathNodes >= 1 && modelLinkAx.text.includes('Δ') && modelLinkAx.text.includes('E'), `思维模型卡片链接无障碍树应包含公式语义，实得: ${JSON.stringify(modelLinkAx)}`);
 
   // 2. 课程详情页
   await b.open(s.base + '/_course/qm/', 1280, 900);
@@ -333,6 +386,9 @@ test('真浏览器：首页项目卡片、课程卡片、课程详情页与思�
     headSubKatex: !!document.querySelector('#course-head p .katex'),
     epTitleKatex: !!document.querySelector('#list .proj b .katex'),
     epScopeKatex: !!document.querySelector('#list .proj p .katex'),
+    katexCount: document.querySelectorAll('.katex').length,
+    mathmlCount: document.querySelectorAll('.katex .katex-mathml').length,
+    mathmlUserSelectNone: [...document.querySelectorAll('.katex .katex-mathml')].every((m) => getComputedStyle(m).userSelect === 'none'),
     katexDisplay: document.querySelectorAll('.katex-display').length,
     overflow: document.documentElement.scrollWidth - innerWidth,
   }))()`);
@@ -341,8 +397,14 @@ test('真浏览器：首页项目卡片、课程卡片、课程详情页与思�
   assert.equal(courseInfo.headSubKatex, true, '课程详情页副标题应渲染 KaTeX');
   assert.equal(courseInfo.epTitleKatex, true, '课程分集标题应渲染 KaTeX');
   assert.equal(courseInfo.epScopeKatex, true, '课程分集简介应渲染 KaTeX');
+  assert.equal(courseInfo.mathmlCount, courseInfo.katexCount, '课程页每个 .katex 均应包含 .katex-mathml');
+  assert.equal(courseInfo.mathmlUserSelectNone, true, '课程页 .katex .katex-mathml 的 user-select 应为 none');
   assert.equal(courseInfo.katexDisplay, 0, '课程页卡片应强制行内模式');
   assert.ok(courseInfo.overflow <= 0, '课程页不应横向溢出');
+  const courseH1Ax = await b.axSubtree('#course-head h1');
+  const epLinkAx = await b.axSubtree('#list .proj');
+  assert.ok(courseH1Ax && courseH1Ax.mathNodes >= 1 && courseH1Ax.text.includes('ψ'), `课程详情页标题无障碍树应包含公式语义，实得: ${JSON.stringify(courseH1Ax)}`);
+  assert.ok(epLinkAx && epLinkAx.mathNodes >= 1 && epLinkAx.text.includes('ψ'), `课程分集链接无障碍树应包含公式语义，实得: ${JSON.stringify(epLinkAx)}`);
 });
 
 test('真浏览器：学习画像页渲染知识点/卡点/误区/摘要行内 KaTeX，保护属性与编辑草稿且防 XSS', { skip: !CHROME }, async (t) => {
@@ -357,11 +419,18 @@ test('真浏览器：学习画像页渲染知识点/卡点/误区/摘要行内 K
     const pts = [...document.querySelectorAll('.pt')];
     const attrs = [...document.querySelectorAll('[aria-label], [data-del], [data-del-label], [data-pt], [data-lv]')]
       .flatMap((el) => ['aria-label', 'data-del', 'data-del-label', 'data-pt', 'data-lv'].map((a) => el.getAttribute(a)).filter(Boolean));
+    const allKatex = [...document.querySelectorAll('.katex')];
+    const allMathml = [...document.querySelectorAll('.katex .katex-mathml')];
     return {
       xss: window.__xss ?? null,
       injectedNodes: document.querySelectorAll('#list img, #list script').length,
       katexErrors: document.querySelectorAll('.katex-error').length,
       katexDisplay: document.querySelectorAll('.katex-display').length,
+      katexCount: allKatex.length,
+      mathmlCount: allMathml.length,
+      mathmlSemanticsCount: allMathml.filter((m) => m.querySelector('math semantics')).length,
+      htmlHiddenCount: allKatex.filter((k) => k.querySelector('.katex-html[aria-hidden="true"]')).length,
+      mathmlUserSelectNone: allMathml.every((m) => getComputedStyle(m).userSelect === 'none'),
       generalKatexCount: generalTxt.querySelectorAll('.katex').length,
       generalHasProjectTitle: generalTxt.textContent.includes('「相对论'),
       subjH2Katex: !!subjSec.querySelector('h2 .katex'),
@@ -390,7 +459,17 @@ test('真浏览器：学习画像页渲染知识点/卡点/误区/摘要行内 K
   assert.equal(info.pt2StuckKatex, true, '卡点应渲染 KaTeX');
   assert.equal(info.pt2MythKatex, true, '误区应渲染 KaTeX');
   assert.equal(info.attrsHaveHtml, false, 'aria-label 与 data-* 属性不得包含 HTML 标签');
+  assert.ok(info.katexCount > 0, '学习画像页应包含 KaTeX 公式');
+  assert.equal(info.mathmlCount, info.katexCount, '学习画像页每个 .katex 均应包含 .katex-mathml');
+  assert.equal(info.mathmlSemanticsCount, info.katexCount, '学习画像页每个 .katex-mathml 均应包含 <math><semantics>');
+  assert.equal(info.htmlHiddenCount, info.katexCount, '学习画像页每个 .katex 均应包含 aria-hidden="true" 的 .katex-html');
+  assert.equal(info.mathmlUserSelectNone, true, '学习画像页 .katex .katex-mathml 的 user-select 应为 none');
   assert.ok(info.overflow <= 0, '学习画像页不应横向溢出');
+
+  const subjH2Ax = await b.axSubtree('.sec:nth-of-type(2) h2');
+  const pt1LinkAx = await b.axSubtree('.pt p a');
+  assert.ok(subjH2Ax && subjH2Ax.mathNodes >= 1 && subjH2Ax.text.includes('F=ma'), `学习画像分节标题无障碍树应包含公式语义，实得: ${JSON.stringify(subjH2Ax)}`);
+  assert.ok(pt1LinkAx && pt1LinkAx.mathNodes >= 1 && pt1LinkAx.text.includes('E2'), `学习画像掌握依据链接无障碍树应包含公式语义，实得: ${JSON.stringify(pt1LinkAx)}`);
 
   // 编辑框 textarea 应保留原始纯文本（不含 KaTeX HTML）
   await b.run('document.querySelector(\'[data-edit="general"]\').click()');

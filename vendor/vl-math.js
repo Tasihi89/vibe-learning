@@ -759,7 +759,7 @@
         out += katex.renderToString(src, {
           throwOnError: true,
           displayMode: false,
-          output: 'html',
+          output: 'htmlAndMathml',
           strict: 'ignore',
         });
       } catch {

@@ -4059,11 +4059,41 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const answerOf = (qa) => document.querySelector('#main .qa[data-qa="' + CSS.escape(qa.id) + '"] .a');
   const questionOf = (qa) => document.querySelector('#main .qa[data-qa="' + CSS.escape(qa.id) + '"] .q');
   const marksKey = (w) => (w === 'q' ? 'qmarks' : 'marks');
+  function visibleTextNodes(root) {
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode(n) {
+        if (n.nodeType === 1) {
+          return n.classList && n.classList.contains('katex-mathml')
+            ? NodeFilter.FILTER_REJECT
+            : NodeFilter.FILTER_SKIP;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const nodes = [];
+    for (let n = w.nextNode(); n; n = w.nextNode()) nodes.push(n);
+    return nodes;
+  }
+  function visibleText(root) {
+    let out = '';
+    for (const n of visibleTextNodes(root)) out += n.data;
+    return out;
+  }
   function textOffset(root, node, off) {
     const r = document.createRange();
     r.setStart(root, 0);
     r.setEnd(node, off);
-    return r.toString().length;
+    let total = 0;
+    for (const n of visibleTextNodes(root)) {
+      if (n === node) {
+        total += Math.min(off, n.data.length);
+        break;
+      }
+      if (!n.data.length) continue;
+      if (r.comparePoint(n, n.data.length) <= 0) total += n.data.length;
+      else break;
+    }
+    return total;
   }
   function locate(full, m) {
     let a = m.start;
@@ -4076,9 +4106,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     return [a, b];
   }
   function wrapRange(root, start, end, make) {
-    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const nodes = [];
-    for (let n = w.nextNode(); n; n = w.nextNode()) nodes.push(n);
+    const nodes = visibleTextNodes(root);
     let pos = 0;
     for (const n of nodes) {
       const len = n.data.length;
@@ -4099,7 +4127,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const root = w === 'q' ? questionOf(qa) : answerOf(qa);
       const list = arr(qa[marksKey(w)]);
       if (!root || !list.length) continue;
-      const full = root.textContent;
+      const full = visibleText(root);
       list.forEach((m, i) => {
         const r = locate(full, m);
         if (r) wrapRange(root, r[0], r[1], (svg) => { const el = svg ? document.createElementNS(SVG_NS, 'tspan') : document.createElement('mark'); el.setAttribute('class', 'hl'); el.dataset.m = i; el.dataset.in = w; return el; });
@@ -4109,7 +4137,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function applyAnchors(qa, qaNotes) {
     const root = answerOf(qa);
     if (!root) return;
-    const full = root.textContent;
+    const full = visibleText(root);
     for (const n of (qaNotes || notesOn(qa.id))) {
       const r = locate(full, n.anchor);
       if (r) wrapRange(root, r[0], r[1], (svg) => { const el = svg ? document.createElementNS(SVG_NS, 'tspan') : document.createElement('span'); el.setAttribute('class', 'cm' + (S.active === n.t ? ' on' : '')); el.dataset.t = n.t; const c = colorOf(n.t); if (c) el.dataset.tag = c; return el; });
@@ -4123,8 +4151,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const root = at(r.startContainer);
     if (!root || root !== at(r.endContainer)) return null;
     const qa = qaById(root.closest('.qa').dataset.qa);
-    if (!sel.toString().trim() || !qa) return null;
-    return { qa, in: root.classList.contains('q') ? 'q' : 'a', start: textOffset(root, r.startContainer, r.startOffset), end: textOffset(root, r.endContainer, r.endOffset), full: root.textContent, rect: r.getBoundingClientRect() };
+    if (!qa) return null;
+    const full = visibleText(root);
+    const start = textOffset(root, r.startContainer, r.startOffset);
+    const end = textOffset(root, r.endContainer, r.endOffset);
+    if (!full.slice(Math.min(start, end), Math.max(start, end)).trim()) return null;
+    return { qa, in: root.classList.contains('q') ? 'q' : 'a', start, end, full, rect: r.getBoundingClientRect() };
   }
   function showBar(info, rect) {
     SB = info;
@@ -4175,7 +4207,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (el) el.focus({ preventScroll: true });
       return;
     }
-    const r = locate(root.textContent, draft.anchor);
+    const r = locate(visibleText(root), draft.anchor);
     if (r) {
       wrapRange(root, r[0], r[1], (svg) => {
         const el = svg ? document.createElementNS(SVG_NS, 'tspan') : document.createElement('span');
@@ -5226,7 +5258,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const w = mk.dataset.in === 'q' ? 'q' : 'a';
       const i = +mk.dataset.m;
       const m = qa && arr(qa[marksKey(w)])[i];
-      if (m) showBar({ qa, in: w, mark: i, start: m.start, end: m.end, full: (w === 'q' ? questionOf(qa) : answerOf(qa)).textContent }, mk.getBoundingClientRect());
+      if (m) showBar({ qa, in: w, mark: i, start: m.start, end: m.end, full: visibleText(w === 'q' ? questionOf(qa) : answerOf(qa)) }, mk.getBoundingClientRect());
       return;
     }
     if (x.closest('#stream')) { if (!dropDraft()) activate(null); }

@@ -317,4 +317,12 @@ main[tabindex="-1"]:focus {
   outline-offset: 2px;
 }
 
+/* ---------- WCAG 2.2 SC 1.1.1 / SC 1.3.1 / SC 2.4.4 / SC 4.1.2 KaTeX MathML 语义层选区隔离 ---------- */
+/* 保留屏幕阅读器可访问的 .katex-mathml 语义树，同时阻止浏览器划词选择与复制混入隐藏 MathML 文本 */
+.katex .katex-mathml {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+
 
