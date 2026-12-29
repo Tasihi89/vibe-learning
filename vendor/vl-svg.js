@@ -918,6 +918,188 @@
     return resolveTextCollisionsBatch([svg], { skipTighten: false }).has(svg);
   }
 
+  // 文本对齐与换行运行时兜底（幂等、跨图先读后写，不触碰显式 text-anchor / transform / data-say）
+  function parseTspanDyPx(raw, fontSize) {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    const first = s.split(/[\s,]+/)[0];
+    const m = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|em|rem)?$/i.exec(first);
+    if (!m) return null;
+    const n = parseFloat(m[1]);
+    if (!Number.isFinite(n)) return null;
+    const unit = (m[2] || '').toLowerCase();
+    const fs = Number.isFinite(fontSize) && fontSize > 0 ? fontSize : 14;
+    return unit === 'em' || unit === 'rem' ? n * fs : n;
+  }
+
+  function mapBBoxToSvg(el, bbox, invSvgCTM) {
+    if (!bbox) return null;
+    if (!invSvgCTM || typeof el.getCTM !== 'function') {
+      return { left: bbox.x, top: bbox.y, right: bbox.x + bbox.width, bottom: bbox.y + bbox.height, width: bbox.width, height: bbox.height, rel: null };
+    }
+    try {
+      const elCTM = el.getCTM();
+      if (!elCTM) return { left: bbox.x, top: bbox.y, right: bbox.x + bbox.width, bottom: bbox.y + bbox.height, width: bbox.width, height: bbox.height, rel: null };
+      const rel = invSvgCTM.multiply(elCTM);
+      const pts = [
+        [bbox.x, bbox.y],
+        [bbox.x + bbox.width, bbox.y],
+        [bbox.x, bbox.y + bbox.height],
+        [bbox.x + bbox.width, bbox.y + bbox.height],
+      ];
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const [px, py] of pts) {
+        const gx = rel.a * px + rel.c * py + rel.e;
+        const gy = rel.b * px + rel.d * py + rel.f;
+        if (gx < minX) minX = gx;
+        if (gy < minY) minY = gy;
+        if (gx > maxX) maxX = gx;
+        if (gy > maxY) maxY = gy;
+      }
+      if (!Number.isFinite(minX)) return null;
+      return { left: minX, top: minY, right: maxX, bottom: maxY, width: maxX - minX, height: maxY - minY, rel };
+    } catch {
+      return { left: bbox.x, top: bbox.y, right: bbox.x + bbox.width, bottom: bbox.y + bbox.height, width: bbox.width, height: bbox.height, rel: null };
+    }
+  }
+
+  function guardTextAlignmentBatch(items) {
+    if (!items || !items.length) return 0;
+    const svgs = [];
+    for (const it of items) {
+      const svg = it && it.nodeType === 1 ? it : it && it.svg;
+      if (svg && svg.nodeType === 1 && svg.isConnected) svgs.push(svg);
+    }
+    if (!svgs.length) return 0;
+
+    let fixedCount = 0;
+
+    // 阶段 1（纯 DOM 属性读写，不触发回流）：补齐多行 <tspan dy> 省略的 x 坐标
+    for (const svg of svgs) {
+      svg.querySelectorAll('text').forEach((text) => {
+        if (text.closest('defs, marker, clipPath, mask, title, desc, foreignObject, [data-say]')) return;
+        const tspans = text.querySelectorAll('tspan');
+        if (!tspans.length) return;
+        let lastX = (text.getAttribute('x') || '').trim();
+        const textFs = parseFloat(text.getAttribute('font-size')) || 14;
+        let hasPriorVisible = false;
+        for (let node = text.firstChild; node; node = node.nextSibling) {
+          if (node.nodeType === 3) {
+            if (/\S/.test(node.data || '')) hasPriorVisible = true;
+            continue;
+          }
+          if (node.nodeType !== 1) continue;
+          const tag = node.tagName.toLowerCase();
+          if (tag === 'tspan') {
+            const ownX = (node.getAttribute('x') || '').trim();
+            if (ownX) {
+              lastX = ownX;
+            } else if (hasPriorVisible && lastX && node.hasAttribute('dy') && (node.textContent || '').trim()) {
+              const spanFs = parseFloat(node.getAttribute('font-size')) || textFs;
+              const dyPx = parseTspanDyPx(node.getAttribute('dy'), spanFs);
+              if (dyPx != null && dyPx >= Math.max(8, spanFs * 0.7)) {
+                node.setAttribute('x', lastX);
+                node.setAttribute('data-vl-align-fixed', '1');
+                fixedCount++;
+              }
+            }
+            if ((node.textContent || '').trim()) hasPriorVisible = true;
+          } else if ((node.textContent || '').trim()) {
+            hasPriorVisible = true;
+          }
+        }
+      });
+    }
+
+    // 阶段 2（跨 SVG 纯读阶段）：实测可见 <text> 与下层覆盖 <rect> 的包围盒，筛选居中漏写 text-anchor 且右溢的元素
+    const anchorWrites = [];
+    for (const svg of svgs) {
+      let invSvgCTM = null;
+      try {
+        const svgCTM = typeof svg.getCTM === 'function' ? svg.getCTM() : null;
+        if (svgCTM) invSvgCTM = svgCTM.inverse();
+      } catch {
+        invSvgCTM = null;
+      }
+      const rectBoxes = [];
+      svg.querySelectorAll('rect').forEach((rc) => {
+        if (rc.closest('defs, marker, clipPath, mask, foreignObject, .st-off')) return;
+        const cs = getComputedStyle(rc);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return;
+        let bbox = null;
+        try { bbox = rc.getBBox(); } catch { bbox = null; }
+        if (!bbox || bbox.width <= 0 || bbox.height <= 0) return;
+        const mapped = mapBBoxToSvg(rc, bbox, invSvgCTM);
+        if (!mapped || mapped.width < 30 || mapped.height < 16) return;
+        rectBoxes.push({ el: rc, box: mapped, area: mapped.width * mapped.height });
+      });
+      if (!rectBoxes.length) continue;
+
+      svg.querySelectorAll('text').forEach((text) => {
+        if (text.closest('defs, marker, clipPath, mask, title, desc, foreignObject, .st-off, [data-say]')) return;
+        if (text.getAttribute('data-vl-align-fixed') === '1') return;
+        if (!(text.textContent || '').trim()) return;
+        if (text.hasAttribute('transform')) return;
+        if (text.hasAttribute('text-anchor') || (text.style && text.style.textAnchor)) return;
+        const rawX = text.getAttribute('x');
+        const rawY = text.getAttribute('y');
+        const xVal = rawX != null ? parseFloat(rawX) : NaN;
+        const yVal = rawY != null ? parseFloat(rawY) : NaN;
+        if (!Number.isFinite(xVal) || !Number.isFinite(yVal)) return;
+        const cs = getComputedStyle(text);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return;
+        const anchor = (cs.textAnchor || 'start').toLowerCase();
+        if (anchor !== 'start') return;
+        let bbox = null;
+        try { bbox = text.getBBox(); } catch { bbox = null; }
+        if (!bbox || bbox.width <= 0 || bbox.height <= 0) return;
+        const tb = mapBBoxToSvg(text, bbox, invSvgCTM);
+        if (!tb) return;
+        const ax = tb.rel ? (tb.rel.a * xVal + tb.rel.c * yVal + tb.rel.e) : xVal;
+        const ay = tb.rel ? (tb.rel.b * xVal + tb.rel.d * yVal + tb.rel.f) : yVal;
+
+        let best = null;
+        let bestArea = Infinity;
+        for (const r of rectBoxes) {
+          if ((r.el.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) continue;
+          const rb = r.box;
+          if (ax < rb.left || ax > rb.right || ay < rb.top - 4 || ay > rb.bottom + 4) continue;
+          if (r.area < bestArea) {
+            bestArea = r.area;
+            best = rb;
+          }
+        }
+        if (!best) return;
+        const rectCenterX = best.left + best.width / 2;
+        if (Math.abs(ax - rectCenterX) > best.width * 0.15) return;
+        const overflowsRight = tb.right > best.right - 2;
+        const leftGap = ax - best.left;
+        const rightGap = best.right - tb.right;
+        const stronglyRightBiased =
+          best.width <= 360 &&
+          tb.width >= best.width * 0.25 &&
+          leftGap >= best.width * 0.35 &&
+          rightGap <= Math.max(16, best.width * 0.15);
+        if (overflowsRight || stronglyRightBiased) {
+          anchorWrites.push(text);
+        }
+      });
+    }
+
+    // 阶段 3（纯写阶段）：集中写回 text-anchor="middle" 与幂等标记
+    for (const el of anchorWrites) {
+      el.setAttribute('text-anchor', 'middle');
+      el.setAttribute('data-vl-align-fixed', '1');
+      fixedCount++;
+    }
+    return fixedCount;
+  }
+
+  function guardTextAlignment(svg) {
+    if (!svg) return 0;
+    return guardTextAlignmentBatch([svg]);
+  }
+
   // 图形或公式超出声明的 viewBox 时，跨 SVG 分阶段自动加一点留白扩开 viewBox，不让边界把图切掉
   function fitSvgViewBoxBatch(svgs, options) {
     if (!svgs || !svgs.length) return;
@@ -1145,6 +1327,8 @@
     svgMathBatch(allSvgs, { tighten: false });
     // 3. 公式紧缩阶段（跨图读后写，每张图仅执行一次有效紧缩）
     tightenMathFOsBatch(allSvgs);
+    // 3.5. 文本对齐与换行兜底阶段（先于避让与 viewBox 扩框，避免偏右文本无故拉宽画布）
+    guardTextAlignmentBatch(allSvgs);
     // 4 & 5. 文字避让与边界扩框阶段（仅非多步图层且未跳过 autofit）
     if (autofitSvgs.length && !window.__VL_SKIP_SVG_AUTOFIT) {
       resetTextNudgesBatch(autofitSvgs);
@@ -2094,6 +2278,8 @@
     rewriteSvgIds,
     enhanceDrawing,
     enhanceDrawingsBatch,
+    guardTextAlignment,
+    guardTextAlignmentBatch,
     guardDarkContrast,
     guardDarkContrastBatch,
     retightenAllMathFOs,

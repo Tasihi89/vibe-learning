@@ -26,7 +26,7 @@
 - **字数预算**：节点标签 **2–5 个词**（简短真术语，不写整句）；标注最多 **1 句简短短语**（≤10 字）。单个标签 `<text>` 硬上限 16 字（汉字逐字计，英文按词计），整图标签合计 ≤120 字。
 - 重点用 `--marker`（黄）或 `--accent`（蓝）突出；一图一模型，最多两张。
 - `title` 点题；`alt` 一句话记画面与比喻，供后续回答和总结延续。
-- 技术规范：完整 `<svg viewBox='0 0 720 高'>`（无 `width`/`height`，高 220–460，≤12KB）；主标签 15–16px，短注 13–14px，标题 18px，不压字、不压线、不出界；换行用 `<text>`/`<tspan>`；含 `$…$` 的 `<text>` 单行留宽；箭头用 `<marker>`。
+- 技术规范：完整 `<svg viewBox='0 0 720 高'>`（无 `width`/`height`，高 220–460，≤12KB）；主标签 15–16px，短注 13–14px，标题 18px，不压字、不压线、不出界；框内居中标签须显式写 `text-anchor="middle"`（默认 `start`）；`<tspan dy>` 换行须显式写 `x` 对齐；含 `$…$` 的 `<text>` 单行留宽；箭头用 `<marker>`。
 - 配色（写 `style`）：所有带文字图形必须用语义色变量，**严禁**硬编码色值（hex/`rgb()`/`rgba()`）、`color-mix(...)` 或渐变（`url(#...)`）填充。推荐文字框底色：`--paper`/`--sheet`/`--code-bg`/`--accent-soft`/`--ok-soft` 配 `--ink`（或 `--ink-2`）；`--marker` 必须配 `--marker-ink`；`--accent` 必须配 `--accent-ink`。`--r-causes`（橙）、`--ok`（绿）、`--r-contrast`（红）仅限用于描边、箭头或文字本身，**不可**作实心文字框底色；`--ink-3` 淡字/细线、`--rule` 浅线。
 - 安全限制：严禁 `<script>`、`<style>`、`<image>`、`<foreignObject>`、`<a>`、`<iframe>`、`<use>`、`<set>`、`<discard>`、`<mpath>`、外部链接（`href`/`xlink:href`/`url(...)` 仅限 `#id`）及内联事件（`on*`）。
 
@@ -39,7 +39,7 @@
 
 - svg 是一个完整的 `<svg>`，写 viewBox，不写 width、height。正文里宽 720（`viewBox="0 0 720 高"`），高度按需要，一般 240 到 520；四周留出至少 12～16 的安全边距，避免图形和文字贴边或超出 viewBox。
 - 字号：标签 15 到 16，小注 14，标题性的大字 18，最小不要低于 13（桌面端图宽受容器 100% 限幅以保证零横向溢出，必须守住 ≥13px 下限才能在缩放后保持 ≥11px 可读；手机等窄屏上页面会按最小字号保证缩放后不低于 11px，图太宽时在图框内横向滚动）。中文一个字宽约等于字号，提前算好位置：字不压字、不压线、不出边界，框要比里面的字宽。
-- SVG 不会自动换行，换行用几个 `<text>` 或 `<tspan>`。
+- SVG 默认 `text-anchor="start"`：放在 `<rect>` 等容器中心的标签必须显式写 `text-anchor="middle"`（漏写会从中心向右写偏）；SVG 不会自动换行，用 `<tspan dy="...">` 换行时必须显式写 `x` 与父 `<text>` 或首行对齐，严禁省略 `x`。
 - 图里公式也写 `$…$`；带公式的 `<text>` 只放一行、多留位置，不要把单个公式拆分在多个 `<tspan>` 中；SVG 数学式里的小于号 `<` 必须转义为 `&lt;`（例如 `$0 &lt; p &lt; 1$`）。
 - 页面自己有底色，明暗会切换：不要给整张图铺底（白底矩形、`<svg>` 上的 `background` 都不要）。
 - 颜色用页面的语义色变量写在 `style` 里（如 `style="fill:var(--accent-soft);stroke:var(--accent)"`），所有带文字图形**严禁**硬编码色值（hex/`rgb()`/`rgba()`）、`color-mix(...)` 或渐变（`url(#...)`）填充。推荐文字框底色：`--paper`/`--sheet`/`--code-bg`/`--accent-soft`/`--ok-soft` 配 `--ink`（不写颜色的字默认 `--ink`）；`fill:var(--marker)` 必须显式设 `fill:var(--marker-ink)`；`fill:var(--accent)` 必须显式设 `fill:var(--accent-ink)`。`--r-causes`（橙）、`--ok`（绿）、`--r-contrast`（红）仅限描边、箭头或文字本身，不可作实心文字框底色。
