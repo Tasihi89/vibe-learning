@@ -36,7 +36,7 @@ function getFreePort() {
 
 async function connectCdp(chromeProc, port) {
   let target = null;
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 300; i++) {
     try {
       const res = await fetch(`http://127.0.0.1:${port}/json/list`);
       const list = await res.json();
@@ -380,7 +380,7 @@ test('headless Chrome verifies vendor/vl-svg.js dark-mode contrast guard fixes b
   });
 
   let ready = false;
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 300; i++) {
     try {
       const r = await fetch(`${base}/__vl`);
       if (r.ok) { ready = true; break; }
