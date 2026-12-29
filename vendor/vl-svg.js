@@ -234,6 +234,25 @@
     return [{ type: 'text', raw: String(text == null ? '' : text), start: 0, end: String(text == null ? '' : text).length }];
   }
 
+  const KATEX_CACHE_LIMIT = 512;
+  const katexCache = new Map();
+  function katexCacheGet(key) {
+    if (!katexCache.has(key)) return undefined;
+    const v = katexCache.get(key);
+    katexCache.delete(key);
+    katexCache.set(key, v);
+    return v;
+  }
+  function katexCacheSet(key, val) {
+    if (katexCache.has(key)) katexCache.delete(key);
+    else if (katexCache.size >= KATEX_CACHE_LIMIT) katexCache.delete(katexCache.keys().next().value);
+    katexCache.set(key, val);
+    return val;
+  }
+  function clearKatexCache() {
+    katexCache.clear();
+  }
+
   function renderKatex(tex, { displayMode = false, stripDelims = false, context = '' } = {}) {
     if (!window.katex) return null;
     const src = texFix(stripDelims ? stripMathDelims(tex) : String(tex == null ? '' : tex)).trim();
@@ -241,13 +260,18 @@
     const m = VLM();
     const dispRe = (m && m.DISPLAY_ENV_RE) || FALLBACK_DISPLAY_ENV_RE;
     const effectiveDisplay = Boolean(displayMode) || dispRe.test(src);
+    const cacheKey = (effectiveDisplay ? 'D\0' : 'I\0') + src;
+    const cached = katexCacheGet(cacheKey);
+    if (cached !== undefined) return cached;
     try {
-      return window.katex.renderToString(src, {
+      const html = window.katex.renderToString(src, {
         throwOnError: true,
         displayMode: effectiveDisplay,
         output: 'html', /* 不带 MathML：选中、备注取到的字就是看到的字 */
         strict: 'ignore',
       });
+      if (typeof html === 'string' && html.length > 0) katexCacheSet(cacheKey, html);
+      return html;
     } catch (err) {
       if (typeof mathErrorHandler === 'function') {
         try {
@@ -2069,6 +2093,9 @@
     protectSvgMathLt,
     scanMath,
     renderKatex,
+    KATEX_CACHE_LIMIT,
+    clearKatexCache,
+    getKatexCacheSize: () => katexCache.size,
     hasMath,
     mathOut,
     mathIn,

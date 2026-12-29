@@ -861,6 +861,170 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     return mathIn(text.split(/\n{2,}/).map((p) => '<p>' + esc(p).replace(/\n/g, '<br>') + '</p>').join(''), box);
   }
+  // 安全的顶层 Markdown 边界切分器：仅在顶层空行且后续非空行确认不延续前块时切分，
+  // 追踪围栏代码块（反引号与波浪线及长度）、多行块级公式（$$...$$ 与 \[...\]）、表格与列表/引用块/缩进代码块连续性。
+  function splitStableMarkdown(src) {
+    const s = String(src == null ? '' : src);
+    if (!s) return { committed: '', active: '' };
+    const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+    const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+    const HR_RE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+    const LIST_RE = /^ {0,3}(?:[-*+](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$))/;
+    const QUOTE_RE = /^ {0,3}>/;
+    const INDENT_CODE_RE = /^(?: {4}|\t)/;
+    const LIST_CONT_RE = /^(?: {2,}|\t)/;
+    const scanMathLine = (line, state) => {
+      let st = state;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (st === null) {
+          if (ch === '`') {
+            let n = 1;
+            while (i + n < line.length && line[i + n] === '`') n++;
+            let j = i + n;
+            let closed = -1;
+            while (j < line.length) {
+              if (line[j] === '`') {
+                let k = j;
+                while (k < line.length && line[k] === '`') k++;
+                if (k - j === n) { closed = k; break; }
+                j = k;
+                continue;
+              }
+              j++;
+            }
+            i = closed >= 0 ? closed - 1 : i + n - 1;
+            continue;
+          }
+          if (ch === '\\') {
+            let bs = 1;
+            while (i + bs < line.length && line[i + bs] === '\\') bs++;
+            if ((bs & 1) === 1 && i + bs < line.length) {
+              if (line[i + bs] === '[') st = '\\[';
+              i = i + bs;
+            } else {
+              i = i + bs - 1;
+            }
+            continue;
+          }
+          if (ch === '$' && line[i + 1] === '$') {
+            st = '$$';
+            i++;
+            continue;
+          }
+        } else if (st === '$$') {
+          if (ch === '\\') {
+            let bs = 1;
+            while (i + bs < line.length && line[i + bs] === '\\') bs++;
+            i = (bs & 1) === 1 ? i + bs : i + bs - 1;
+            continue;
+          }
+          if (ch === '$' && line[i + 1] === '$') {
+            st = null;
+            i++;
+            continue;
+          }
+        } else if (st === '\\[') {
+          if (ch === '\\') {
+            let bs = 1;
+            while (i + bs < line.length && line[i + bs] === '\\') bs++;
+            if ((bs & 1) === 1 && i + bs < line.length) {
+              if (line[i + bs] === ']') st = null;
+              i = i + bs;
+            } else {
+              i = i + bs - 1;
+            }
+            continue;
+          }
+        }
+      }
+      return st;
+    };
+
+    let fenceChar = '';
+    let fenceLen = 0;
+    let inMath = null;
+    let blockKind = null; // null | 'list' | 'quote' | 'indented' | 'other'
+    let hasContent = false;
+    let pendingBlankEnd = 0;
+    let lastSafeSplit = 0;
+
+    let pos = 0;
+    while (pos < s.length) {
+      let nl = s.indexOf('\n', pos);
+      const end = nl === -1 ? s.length : nl + 1;
+      const lineEnd = nl === -1 ? s.length : (nl > pos && s[nl - 1] === '\r' ? nl - 1 : nl);
+      const line = s.slice(pos, lineEnd);
+      const isBlank = /^[ \t]*$/.test(line);
+
+      if (fenceChar) {
+        const cm = FENCE_CLOSE_RE.exec(line);
+        if (cm && cm[1][0] === fenceChar && cm[1].length >= fenceLen) {
+          fenceChar = '';
+          fenceLen = 0;
+        }
+        pos = end;
+        continue;
+      }
+
+      if (inMath) {
+        if (!isBlank) inMath = scanMathLine(line, inMath);
+        pos = end;
+        continue;
+      }
+
+      if (isBlank) {
+        if (hasContent) pendingBlankEnd = end;
+        pos = end;
+        continue;
+      }
+
+      // 非空顶层行：先判断前一个空行边界是否可以安全提交
+      const isHr = HR_RE.test(line);
+      const isListMarker = !isHr && LIST_RE.test(line);
+      const isQuote = QUOTE_RE.test(line);
+      const isIndentCode = INDENT_CODE_RE.test(line);
+
+      if (pendingBlankEnd > 0) {
+        let continuesPrev = false;
+        if (blockKind === 'list') {
+          continuesPrev = isListMarker || LIST_CONT_RE.test(line);
+        } else if (blockKind === 'quote') {
+          continuesPrev = isQuote;
+        } else if (blockKind === 'indented') {
+          continuesPrev = isIndentCode;
+        }
+        if (!continuesPrev) {
+          lastSafeSplit = pendingBlankEnd;
+          blockKind = null;
+        }
+        pendingBlankEnd = 0;
+      }
+
+      hasContent = true;
+
+      const fm = FENCE_OPEN_RE.exec(line);
+      if (fm && (fm[1][0] === '~' || fm[2].indexOf('`') === -1)) {
+        fenceChar = fm[1][0];
+        fenceLen = fm[1].length;
+        if (!blockKind) blockKind = 'other';
+        pos = end;
+        continue;
+      }
+
+      if (!blockKind) {
+        if (isListMarker) blockKind = 'list';
+        else if (isQuote) blockKind = 'quote';
+        else if (isIndentCode) blockKind = 'indented';
+        else blockKind = 'other';
+      }
+
+      inMath = scanMathLine(line, null);
+      pos = end;
+    }
+
+    return { committed: s.slice(0, lastSafeSplit), active: s.slice(lastSafeSplit) };
+  }
 
   // ---------- 状态 ----------
   const S = {
@@ -1882,10 +2046,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     for (const x of imgs) if (x.file) fnames[x.name] = x.fname;
     const fn = Object.keys(fnames).length ? fnames : undefined;
     const draft = S.draft && S.draft.t === t ? S.draft : null;
-    const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, probe: retellOf(t) ? canProbe(t, opt.reveal) : undefined, images: images.length ? images : undefined, fnames: fn, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now(), scan: createScan(), renderedDone: 0, lastTailHTML: '', lastDropped: 0, svgPreview: null };
+    const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, probe: retellOf(t) ? canProbe(t, opt.reveal) : undefined, images: images.length ? images : undefined, fnames: fn, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now(), scan: createScan(), renderedDone: 0, lastTailHTML: '', lastDropped: 0, svgPreview: null, textTail: null, scrollFrame: 0 };
     S.pends.set(t || '', p);
     const dropP = () => {
       clearPendingPreview(p);
+      clearPendingTextTail(p);
+      cancelPendingScroll(p);
       if (p.frame) { cancelAnimationFrame(p.frame); p.frame = 0; }
       if (S.pends.get(t || '') === p) S.pends.delete(t || '');
     };
@@ -1912,6 +2078,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           if (st && window.VLA11y) window.VLA11y.announce(st, { key: 'ask:' + p.qid });
           if (reset) {
             clearPendingPreview(p);
+            clearPendingTextTail(p);
+            cancelPendingScroll(p);
             p.text = '';
             p.scan = createScan();
             p.renderedDone = 0;
@@ -1993,6 +2161,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   async function settle(p, blocks, interrupted, dropped, meta) {
     clearPendingPreview(p);
+    if (p) p.textTail = null;
+    if (p.scrollFrame) { cancelAnimationFrame(p.scrollFrame); p.scrollFrame = 0; }
     if (p.frame) { cancelAnimationFrame(p.frame); p.frame = 0; }
     if (S.pends.get(p.t || '') === p) S.pends.delete(p.t || '');
     const qa = { id: p.qid || newId(), at: p.at || now(), q: p.q, images: p.images, fnames: p.fnames, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, card: p.card || undefined, blocks, interrupted: interrupted || undefined, dropped: dropped > 0 ? dropped : undefined };
@@ -2685,6 +2855,110 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (p.svgPreview.timer) clearTimeout(p.svgPreview.timer);
     p.svgPreview = null;
   }
+  function clearPendingTextTail(p) {
+    if (!p || !p.textTail) return;
+    p.textTail = null;
+  }
+  function cancelPendingScroll(p) {
+    if (!p || !p.scrollFrame) return;
+    cancelAnimationFrame(p.scrollFrame);
+    p.scrollFrame = 0;
+  }
+  // 将 Markdown 增量提交到目标 div.md：已稳定段落以只追加方式落为持久直接子节点，活跃尾部局部替换
+  function patchIncrementalMd(tt, mdEl, rawMd) {
+    if (rawMd === tt.rawMd) return false;
+    if (tt.committed && !rawMd.startsWith(tt.committed)) {
+      mdEl.innerHTML = '';
+      tt.committed = '';
+      tt.committedNodeCount = 0;
+      tt.active = '';
+    }
+    const tailSlice = tt.committed ? rawMd.slice(tt.committed.length) : rawMd;
+    const { committed: newlyCommitted, active: nextActive } = splitStableMarkdown(tailSlice);
+    while (mdEl.childNodes.length > tt.committedNodeCount) {
+      mdEl.removeChild(mdEl.lastChild);
+    }
+    if (newlyCommitted) {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = md(newlyCommitted);
+      const addedCount = tpl.content.childNodes.length;
+      mdEl.appendChild(tpl.content);
+      tt.committedNodeCount += addedCount;
+      tt.committed += newlyCommitted;
+    }
+    if (nextActive) {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = md(nextActive);
+      mdEl.appendChild(tpl.content);
+    }
+    tt.active = nextActive;
+    tt.rawMd = rawMd;
+    return true;
+  }
+  function updatePendingTextTail(p, tailEl, tail, blockIdx, o, onMutate) {
+    const rawMd = String(o.md || '');
+    let tt = p.textTail;
+    const reusable = !!(tt && tt.kind === 'text' && tt.blockIdx === blockIdx && tt.tail === tail && tt.container && tt.container.parentNode === tailEl);
+    if (reusable && tt.rawMd === rawMd) return false;
+    if (onMutate) onMutate();
+    if (!reusable) {
+      tailEl.innerHTML = '';
+      const container = document.createElement('div');
+      container.className = 'md a-text typing';
+      tailEl.appendChild(container);
+      tt = p.textTail = { kind: 'text', blockIdx, tail, container, mdEl: container, summaryEl: null, foldKind: '', title: '', rawMd: '', committed: '', committedNodeCount: 0, active: '' };
+      p.lastTailHTML = '__incremental_text__';
+    }
+    patchIncrementalMd(tt, tt.mdEl, rawMd);
+    return true;
+  }
+  function updatePendingFoldTail(p, tailEl, tail, blockIdx, o, onMutate) {
+    const foldKind = str(o.kind) ? String(o.kind).trim() : '';
+    const title = String(o.title || '');
+    const hasMd = str(o.md);
+    const rawMd = hasMd ? String(o.md) : '';
+    let tt = p.textTail;
+    const reusable = !!(tt && tt.kind === 'fold' && tt.blockIdx === blockIdx && tt.tail === tail && tt.container && tt.container.parentNode === tailEl);
+    if (reusable && tt.foldKind === foldKind && tt.title === title && tt.rawMd === rawMd && (!hasMd === !tt.mdEl)) return false;
+    if (onMutate) onMutate();
+    if (!reusable) {
+      tailEl.innerHTML = '';
+      const details = document.createElement('details');
+      details.className = 'fold' + (foldKind ? ' fold-' + foldKind : '') + ' typing';
+      const summary = document.createElement('summary');
+      summary.innerHTML = mathText(title);
+      details.appendChild(summary);
+      tailEl.appendChild(details);
+      tt = p.textTail = { kind: 'fold', blockIdx, tail, container: details, mdEl: null, summaryEl: summary, foldKind, title, rawMd: '', committed: '', committedNodeCount: 0, active: '' };
+      p.lastTailHTML = '__incremental_fold__';
+    } else {
+      if (tt.foldKind !== foldKind) {
+        tt.container.className = 'fold' + (foldKind ? ' fold-' + foldKind : '') + ' typing';
+        tt.foldKind = foldKind;
+      }
+      if (tt.title !== title) {
+        tt.summaryEl.innerHTML = mathText(title);
+        tt.title = title;
+      }
+    }
+    if (hasMd) {
+      if (!tt.mdEl) {
+        const mdEl = document.createElement('div');
+        mdEl.className = 'md';
+        tt.container.appendChild(mdEl);
+        tt.mdEl = mdEl;
+      }
+      patchIncrementalMd(tt, tt.mdEl, rawMd);
+    } else if (tt.mdEl) {
+      tt.mdEl.remove();
+      tt.mdEl = null;
+      tt.rawMd = '';
+      tt.committed = '';
+      tt.committedNodeCount = 0;
+      tt.active = '';
+    }
+    return true;
+  }
   function pendingViewSig(o) {
     const svgRaw = o.kind === 'steps'
       ? String(o.svg || '') + '\0' + arr(o.steps).map((x) => (x && typeof x === 'object' ? String(x.svg || '') : '')).join('\0')
@@ -2714,7 +2988,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         return st0.lastHTML;
       }
     }
-    const o = tail >= 0 ? repair(p.text.slice(tail)) : null;
+    const o = arguments.length >= 3 ? arguments[2] : (tail >= 0 ? repair(p.text.slice(tail)) : null);
     p.phase = o && o.t === 'view' ? '在画图' : '';
     if (p.phase && p.phase !== p._announcedPhase) { p._announcedPhase = p.phase; if (window.VLA11y) window.VLA11y.announce(p.phase, { key: 'ask:' + p.qid }); }
     if (o && o.t === 'text' && str(o.md)) {
@@ -2776,6 +3050,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   function pendingInner(p) {
     if (!p.scan) p.scan = createScan();
+    clearPendingTextTail(p);
     const { blocks, tail, dropped } = scanStep(p.scan, p.text);
     // 一步步的图边写边翻：记在 pending:第几块 上，写完换成回答的 id（settle）
     const doneHTML = blocks.map((b, i) => pendingBlockHTML(p, b, i)).join('');
@@ -3338,8 +3613,19 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const statusEl = el.querySelector(':scope > .pend-status');
     let domChanged = false;
     let atBottom = false;
+    let atBottomMeasured = false;
+    let prevScrollTop = 0;
+    const isCard = !!el.closest('.card');
+    const measureAtBottom = () => {
+      if (atBottomMeasured) return;
+      atBottomMeasured = true;
+      if (!isCard) {
+        prevScrollTop = box.scrollTop;
+        atBottom = box.scrollHeight - prevScrollTop - box.clientHeight < 80;
+      }
+    };
     if (!doneEl || !tailEl || !dropEl || !statusEl) {
-      atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+      measureAtBottom();
       el.innerHTML = pendingInner(p);
       const d = el.querySelector(':scope > .pend-done');
       const t = el.querySelector(':scope > .pend-tail');
@@ -3355,21 +3641,18 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const syncedNodes = [];
       const doneReset = p.renderedDone > blocks.length;
       const hasNewDone = blocks.length > (doneReset ? 0 : (p.renderedDone || 0));
-      const tailHTML = pendingTailHTML(p, tail);
-      const tailUpdated = tailHTML !== p.lastTailHTML;
       const dropUpdated = dropped !== p.lastDropped;
-      const nextStatus = statusText(p);
-      const statusUpdated = statusEl.textContent !== nextStatus;
-      domChanged = doneReset || hasNewDone || tailUpdated || dropUpdated;
-      if (domChanged) atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+      if (doneReset || hasNewDone || dropUpdated) measureAtBottom();
       if (doneReset) {
         doneEl.innerHTML = '';
         p.renderedDone = 0;
         clearPendingPreview(p);
+        clearPendingTextTail(p);
       }
       const startIdx = p.renderedDone || 0;
       if (blocks.length > startIdx) {
         clearPendingPreview(p);
+        clearPendingTextTail(p);
         const tpl = document.createElement('template');
         for (let i = startIdx; i < blocks.length; i++) {
           tpl.innerHTML = pendingBlockHTML(p, blocks[i], i);
@@ -3380,26 +3663,73 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         }
         p.renderedDone = blocks.length;
       }
-      if (tailUpdated) {
-        tailEl.innerHTML = tailHTML;
-        p.lastTailHTML = tailHTML;
-        if (tailHTML) {
-          fixDrawings(tailEl, { streamingPreview: true });
-          applyStepsPreview(tailEl);
+      let tailUpdated = false;
+      let tailNeedsMotionSync = false;
+      const st0 = p.svgPreview;
+      const blockIdx0 = blocks.length;
+      const inSvgThrottle = !!(st0 && tail >= 0 && st0.tail === tail && st0.blockIdx === blockIdx0 && st0.lastSvgRenderedAt > 0 && (Date.now() - st0.lastSvgRenderedAt) < SVG_PREVIEW_THROTTLE_MS);
+      if (inSvgThrottle) {
+        const tailHTML = pendingTailHTML(p, tail);
+        if (tailHTML !== p.lastTailHTML) {
+          measureAtBottom();
+          tailEl.innerHTML = tailHTML;
+          p.lastTailHTML = tailHTML;
+          tailUpdated = true;
+          tailNeedsMotionSync = true;
+          if (tailHTML) {
+            fixDrawings(tailEl, { streamingPreview: true });
+            applyStepsPreview(tailEl);
+          }
+        }
+      } else {
+        const o = tail >= 0 ? repair(p.text.slice(tail)) : null;
+        p.phase = o && o.t === 'view' ? '在画图' : '';
+        if (p.phase && p.phase !== p._announcedPhase) { p._announcedPhase = p.phase; if (window.VLA11y) window.VLA11y.announce(p.phase, { key: 'ask:' + p.qid }); }
+        if (o && o.t === 'text' && str(o.md)) {
+          clearPendingPreview(p);
+          tailUpdated = updatePendingTextTail(p, tailEl, tail, blockIdx0, o, measureAtBottom);
+        } else if (o && o.t === 'fold' && str(o.title)) {
+          clearPendingPreview(p);
+          tailUpdated = updatePendingFoldTail(p, tailEl, tail, blockIdx0, o, measureAtBottom);
+        } else {
+          clearPendingTextTail(p);
+          const tailHTML = pendingTailHTML(p, tail, o);
+          if (tailHTML !== p.lastTailHTML) {
+            measureAtBottom();
+            tailEl.innerHTML = tailHTML;
+            p.lastTailHTML = tailHTML;
+            tailUpdated = true;
+            tailNeedsMotionSync = true;
+            if (tailHTML) {
+              fixDrawings(tailEl, { streamingPreview: true });
+              applyStepsPreview(tailEl);
+            }
+          }
         }
       }
       if (dropUpdated) {
         dropEl.innerHTML = dropWarn(dropped);
         p.lastDropped = dropped;
       }
-      if (statusUpdated) statusEl.textContent = nextStatus;
+      const nextStatus = statusText(p);
+      if (statusEl.textContent !== nextStatus) statusEl.textContent = nextStatus;
       if (motionCtrl) {
         for (const n of syncedNodes) motionCtrl.sync(n);
-        if (tailUpdated) motionCtrl.sync(tailEl);
+        if (tailNeedsMotionSync) motionCtrl.sync(tailEl);
       }
+      domChanged = doneReset || hasNewDone || tailUpdated || dropUpdated;
     }
     if (domChanged) {
-      if (!el.closest('.card') && atBottom) box.scrollTop = box.scrollHeight;
+      if (!isCard && atBottom && !p.scrollFrame) {
+        const expectedTop = prevScrollTop;
+        p.scrollFrame = requestAnimationFrame(() => {
+          p.scrollFrame = 0;
+          if (pendOf(p.t) !== p) return;
+          const sc = $('stream-scroll');
+          if (!sc || sc.scrollTop < expectedTop - 20) return;
+          sc.scrollTop = sc.scrollHeight;
+        });
+      }
       renderComposer();
     }
   }
