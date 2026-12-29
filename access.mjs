@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { count, capture, report } from './sentry.mjs';
 
@@ -62,6 +63,8 @@ function buildPageCsp(nonce, frameAncestors) {
 export const COMPRESS_MIN_BYTES = 1024;
 const BROTLI_OPTS = { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } };
 const GZIP_OPTS = { level: 6 };
+const brotliCompressAsync = promisify(zlib.brotliCompress);
+const gzipAsync = promisify(zlib.gzip);
 
 // 按 RFC 9110 解析 Accept-Encoding：忽略 q=0，按权重比较，同权重优先 br，其次 gzip
 export function pickEncoding(acceptEncoding) {
@@ -104,6 +107,12 @@ export function compressBuffer(buf, enc) {
   return buf;
 }
 
+export async function compressBufferAsync(buf, enc) {
+  if (enc === 'br') return brotliCompressAsync(buf, BROTLI_OPTS);
+  if (enc === 'gzip') return gzipAsync(buf, GZIP_OPTS);
+  return buf;
+}
+
 export function variantEtag(baseEtag, enc) {
   if (!enc || !baseEtag) return baseEtag;
   return baseEtag.endsWith('"') ? baseEtag.slice(0, -1) + '-' + enc + '"' : baseEtag + '-' + enc;
@@ -112,13 +121,30 @@ export function variantEtag(baseEtag, enc) {
 export function sendCompressed(res, code, headers, rawBuf) {
   const buf = Buffer.isBuffer(rawBuf) ? rawBuf : Buffer.from(String(rawBuf ?? ''), 'utf8');
   const enc = buf.length >= COMPRESS_MIN_BYTES ? pickEncoding(res.req?.headers?.['accept-encoding']) : '';
-  const out = enc ? compressBuffer(buf, enc) : buf;
   const isHead = res.req?.method === 'HEAD';
-  const h = { ...headers, Vary: 'Accept-Encoding' };
-  if (enc) h['Content-Encoding'] = enc;
-  if (!isHead) h['Content-Length'] = out.length;
-  res.writeHead(code, h);
-  res.end(isHead ? undefined : out);
+  if (isHead || !enc) {
+    if (res.destroyed || res.writableEnded || res.headersSent) return;
+    const h = { ...headers, Vary: 'Accept-Encoding' };
+    if (enc) h['Content-Encoding'] = enc;
+    if (!isHead) h['Content-Length'] = buf.length;
+    res.writeHead(code, h);
+    res.end(isHead ? undefined : buf);
+    return;
+  }
+  return compressBufferAsync(buf, enc).then(
+    (out) => {
+      if (res.destroyed || res.writableEnded || res.headersSent) return;
+      const h = { ...headers, Vary: 'Accept-Encoding', 'Content-Encoding': enc, 'Content-Length': out.length };
+      res.writeHead(code, h);
+      res.end(out);
+    },
+    () => {
+      if (res.destroyed || res.writableEnded || res.headersSent) return;
+      const h = { ...headers, Vary: 'Accept-Encoding', 'Content-Length': buf.length };
+      res.writeHead(code, h);
+      res.end(buf);
+    },
+  );
 }
 
 function htmlHeaders({ csp, xFrameOptions }) {
@@ -193,7 +219,7 @@ ${css}</style>
 ${main}
 `;
   // same-origin：授权地址里的参数不随跳转带出去；不能用 no-referrer，那样提交表单时 Origin 会变成 null
-  sendCompressed(res, code, { ...htmlHeaders({ csp, xFrameOptions: 'DENY' }), 'Referrer-Policy': 'same-origin' }, Buffer.from(body, 'utf8'));
+  return sendCompressed(res, code, { ...htmlHeaders({ csp, xFrameOptions: 'DENY' }), 'Referrer-Policy': 'same-origin' }, Buffer.from(body, 'utf8'));
 }
 const LOGIN_CSS = `.box { max-width: 380px; margin: 0 auto; padding: 18vh 24px 60px; }
 h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); letter-spacing: .02em; }
@@ -206,7 +232,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .err { margin: 12px 0 0; text-align: center; color: var(--err); font-size: 14px; }
 `;
 function loginPage(here, res, code, err, next) {
-  gatePage(here, res, code, `<main class="box">
+  return gatePage(here, res, code, `<main class="box">
   <h1>Vibe Learning</h1>
   <form method="post" action="/_login">
     <input type="password" name="password" placeholder="输入密码" aria-label="密码" autocomplete="current-password" required autofocus>
@@ -247,7 +273,7 @@ input[type=url] { font: inherit; font-size: 16px; }
 `;
 function consentPage(here, res, code, app, fields, err) {
   const hidden = Object.entries(fields).map(([k, v]) => `<input type="hidden" name="${k}" value="${escHtml(v)}">`).join('\n    ');
-  gatePage(here, res, code, `<main class="box">
+  return gatePage(here, res, code, `<main class="box">
   <h1>让 ${app.name} 读你的学习记录？</h1>
   <p><b>${app.host}</b> 想连接这个站点。连上以后它只能读，不能改、不能删，也不能替你提问。</p>
   <div class="card">
@@ -271,7 +297,7 @@ const ago = (ms) => {
   return m < 1 ? '刚刚' : m < 60 ? m + ' 分钟前' : m < 1440 ? Math.floor(m / 60) + ' 小时前' : Math.floor(m / 1440) + ' 天前';
 };
 function connectionsPage(here, res, list) {
-  gatePage(here, res, 200, `<main class="box">
+  return gatePage(here, res, 200, `<main class="box">
   <p><a href="/_profile/">← 学习画像</a></p>
   <h1>已连接的应用</h1>
   ${list.length ? list.map((g) => `<form class="card conn" method="post" action="/_connections/"><div><b>${escHtml(g.name)}</b><p>只读 · ${ago(g.at)}连接 · ${g.used ? ago(g.used) + '读过' : '还没读过'}</p></div><input type="hidden" name="id" value="${escHtml(g.id)}"><button type="submit">作废</button></form>`).join('\n  ') : '<p class="fine">现在没有应用能读你的学习记录。</p>'}
@@ -279,7 +305,7 @@ function connectionsPage(here, res, list) {
 </main>`, CARD_CSS);
 }
 function geminiPage(here, res, code, { mcp, had, redirect = '', err = '' }) {
-  gatePage(here, res, code, `<main class="box">
+  return gatePage(here, res, code, `<main class="box">
   <p><a href="/_connections/">← 已连接的应用</a></p>
   <h1>连接 Gemini</h1>
   <ol>
@@ -296,7 +322,7 @@ function geminiPage(here, res, code, { mcp, had, redirect = '', err = '' }) {
 </main>`, CARD_CSS);
 }
 function geminiDonePage(here, res, { id, secret }) {
-  gatePage(here, res, 200, `<main class="box">
+  return gatePage(here, res, 200, `<main class="box">
   <p><a href="/_connections/">← 已连接的应用</a></p>
   <h1>贴回 Gemini</h1>
   <p>填进刚才那个窗口，再点 Next。密钥只显示这一次，丢了就重新生成。</p>
@@ -652,7 +678,7 @@ export function createAccess({ root, port, here, json, agentKind }) {
       return redirect(res, '/_connections/');
     }
     if (req.method !== 'GET') return json(res, 405, { error: 'method' });
-    connectionsPage(here, res, grants.list(mark).map((g) => ({ ...g, name: appOf(g.client)?.name || GEMINI.name })));
+    return connectionsPage(here, res, grants.list(mark).map((g) => ({ ...g, name: appOf(g.client)?.name || GEMINI.name })));
   }
   async function connectGemini(req, res, h) {
     const had = gemini.get();
@@ -669,7 +695,7 @@ export function createAccess({ root, port, here, json, agentKind }) {
     const old = gemini.get();
     const made = gemini.register(redirect);
     if (old) grants.revokeClient(old.id);
-    geminiDonePage(here, res, made);
+    return geminiDonePage(here, res, made);
   }
 
   // 返回 true 表示这个请求已经由密码门回了（登录页、登录、退出、没登录、给应用的授权）
@@ -679,7 +705,7 @@ export function createAccess({ root, port, here, json, agentKind }) {
     const url = new URL(req.url, base);
     if (url.pathname === '/__vl') return false;
     if (url.pathname === '/_login') {
-      if (req.method === 'GET') return loginPage(here, res, 200, '', safeNext(url.searchParams.get('next'))), true;
+      if (req.method === 'GET') { await loginPage(here, res, 200, '', safeNext(url.searchParams.get('next'))); return true; }
       if (req.method !== 'POST') return json(res, 405, { error: 'method' }), true;
       if (!ALLOWED_ORIGINS.includes(req.headers.origin)) return json(res, 403, { error: 'origin' }), true;
       const ip = clientIp(req);
@@ -693,7 +719,7 @@ export function createAccess({ root, port, here, json, agentKind }) {
       next = safeNext(next);
       const err = await tryPassword(ip, pw, h);
       if (err) {
-        if (!res.writableEnded && !res.destroyed) loginPage(here, res, err.code, err.text, next);
+        if (!res.writableEnded && !res.destroyed) await loginPage(here, res, err.code, err.text, next);
         return true;
       }
       if (res.writableEnded || res.destroyed) return true;
@@ -745,7 +771,7 @@ export function createAccess({ root, port, here, json, agentKind }) {
     const nonce = crypto.randomBytes(16).toString('base64');
     const { frameAncestors, xFrameOptions } = framePolicy();
     const content = String(body ?? '').replace(/^<script>$/gm, `<script nonce="${nonce}">`);
-    sendCompressed(res, 200, htmlHeaders({ csp: buildPageCsp(nonce, frameAncestors), xFrameOptions }), Buffer.from(content, 'utf8'));
+    return sendCompressed(res, 200, htmlHeaders({ csp: buildPageCsp(nonce, frameAncestors), xFrameOptions }), Buffer.from(content, 'utf8'));
   }
 
   // 返回 'app'（插件，凭口令）、'mcp'（Claude 这些连上的应用，凭只读通行证）、'page'（页面和接口）；没让进的已经回过了，返回 null
