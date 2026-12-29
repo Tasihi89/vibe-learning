@@ -467,12 +467,29 @@ export function createAccess({ root, port, here, json, agentKind }) {
   const SESSION_MS = 30 * 24 * 3600 * 1000;
   const LOGIN_FAILS = new Map(); // ip -> 最近一分钟内登录失败的时间
   let PW_WARNED = 0;
+  let pwFileExists = false;
+  let pwFileProbed = false;
+  fsp.access(PW_FILE).then(
+    () => { if (!pwFileProbed) pwFileExists = true; },
+    (e) => { if (!pwFileProbed) pwFileExists = Boolean(e && e.code !== 'ENOENT'); },
+  );
   async function pwHashAsync() {
     const e = String(process.env.VIBE_LEARNING_PASSWORD_HASH || '').trim();
     if (e) return e;
-    try { return (await fsp.readFile(PW_FILE, 'utf8')).trim(); } catch (e) {
-      // 文件在、却读不了（权限之类）：密码门会悄悄关掉，必须报
-      if (e && e.code !== 'ENOENT' && Date.now() - PW_WARNED > 600000) { PW_WARNED = Date.now(); report('password-hash 读不了，密码门没启用', { level: 'error', tags: { phase: 'gate', error_code: e.code }, fingerprint: ['gate-hash-unreadable', e.code] }); }
+    try {
+      const h = (await fsp.readFile(PW_FILE, 'utf8')).trim();
+      pwFileProbed = true;
+      pwFileExists = true;
+      return h;
+    } catch (e) {
+      pwFileProbed = true;
+      if (e && e.code === 'ENOENT') {
+        pwFileExists = false;
+      } else {
+        pwFileExists = true;
+        // 文件在、却读不了（权限之类）：密码门会悄悄关掉，必须报
+        if (e && Date.now() - PW_WARNED > 600000) { PW_WARNED = Date.now(); report('password-hash 读不了，密码门没启用', { level: 'error', tags: { phase: 'gate', error_code: e.code }, fingerprint: ['gate-hash-unreadable', e.code] }); }
+      }
       return '';
     }
   }
@@ -764,7 +781,7 @@ export function createAccess({ root, port, here, json, agentKind }) {
   }
 
   function hasPasswordGate() {
-    return Boolean(String(process.env.VIBE_LEARNING_PASSWORD_HASH || '').trim() || fs.existsSync(PW_FILE));
+    return Boolean(String(process.env.VIBE_LEARNING_PASSWORD_HASH || '').trim() || pwFileExists);
   }
 
   function framePolicy() {

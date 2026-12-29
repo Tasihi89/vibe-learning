@@ -786,3 +786,71 @@ test('同时来一批注册也只收 10 个，挤不掉刚注册的那个', asyn
   assert.equal(codes.filter((c) => c === 201).length, 9);
   assert.equal((await s.send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ client_id: first.client_id, redirect_uri })))).code, 200);
 });
+
+test('动态增删 password-hash 与不可读时，安全头与画像页 gate 字段即时生效，且热路径不调 fs.existsSync', async (t) => {
+  const s = await start(t, { VIBE_LEARNING_FRAME_ANCESTORS: 'https://embed.example' });
+  const pw = path.join(s.root, 'password-hash');
+  const parseProfile = (body) => {
+    const m = body.match(/<script type="application\/json" id="profile-data">([\s\S]*?)<\/script>/);
+    assert.ok(m, 'profile-data json missing');
+    return JSON.parse(m[1]);
+  };
+
+  // 1. 初始无 password-hash：放行额外 frame-ancestors，gate 为 false
+  const r0 = await s.send('GET', '/_profile/');
+  assert.equal(r0.code, 200);
+  assert.match(r0.headers['content-security-policy'], /frame-ancestors 'self' https:\/\/embed\.example$/);
+  assert.equal(r0.headers['x-frame-options'], undefined);
+  assert.equal(parseProfile(r0.body).gate, false);
+
+  // 2. 动态写入 password-hash：安全头立即收紧为同源，画像页 gate 为 true
+  fs.writeFileSync(pw, HASH);
+  const Cookie = await login(s);
+  const r1 = await s.send('GET', '/_profile/', { Cookie });
+  assert.equal(r1.code, 200);
+  assert.match(r1.headers['content-security-policy'], /frame-ancestors 'self'$/);
+  assert.equal(r1.headers['x-frame-options'], 'SAMEORIGIN');
+  assert.equal(parseProfile(r1.body).gate, true);
+
+  // 3. 动态删除 password-hash：安全头立即恢复，画像页 gate 为 false
+  fs.rmSync(pw);
+  const r2 = await s.send('GET', '/_profile/');
+  assert.equal(r2.code, 200);
+  assert.match(r2.headers['content-security-policy'], /frame-ancestors 'self' https:\/\/embed\.example$/);
+  assert.equal(r2.headers['x-frame-options'], undefined);
+  assert.equal(parseProfile(r2.body).gate, false);
+
+  // 4. password-hash 存在但不可读（目录触发 EISDIR，非 ENOENT）：保持保守同源防嵌套
+  fs.mkdirSync(pw);
+  const r3 = await s.send('GET', '/_profile/');
+  assert.equal(r3.code, 200);
+  assert.match(r3.headers['content-security-policy'], /frame-ancestors 'self'$/);
+  assert.equal(r3.headers['x-frame-options'], 'SAMEORIGIN');
+  assert.equal(parseProfile(r3.body).gate, true);
+
+  // 5. createAccess 启动异步探测后，hasPasswordGate 与 html() 均不触发 fs.existsSync
+  const root2 = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-gate-nosync-'));
+  t.after(() => fs.rmSync(root2, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root2, 'password-hash'), HASH);
+  const access = createAccess({ root: root2, port: 4178, here: REPO, agentKind: () => 'claude', json: () => {} });
+  await sleep(50);
+
+  let existsCalls = 0;
+  const origExistsSync = fs.existsSync;
+  fs.existsSync = (...args) => { existsCalls++; return origExistsSync.apply(fs, args); };
+  try {
+    assert.equal(access.hasPasswordGate(), true);
+    let sentHeaders = null;
+    const fakeRes = {
+      req: { method: 'GET', headers: {} },
+      writeHead(_code, headers) { sentHeaders = headers; },
+      end() {},
+    };
+    access.html(fakeRes, '<html><script>\n</script></html>');
+    assert.equal(sentHeaders['X-Frame-Options'], 'SAMEORIGIN');
+    assert.match(sentHeaders['Content-Security-Policy'], /frame-ancestors 'self'$/);
+    assert.equal(existsCalls, 0, `Expected 0 fs.existsSync calls, got ${existsCalls}`);
+  } finally {
+    fs.existsSync = origExistsSync;
+  }
+});

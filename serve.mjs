@@ -39,10 +39,14 @@ const BASE = `http://${HOST}:${PORT}`;
 const { PUBLIC_HOST, createServer, listen, hasPasswordGate, html: sendPage } = createAccess({ root: ROOT, port: PORT, here: HERE, json, agentKind });
 // 页面里引用的 /_vendor/ 文件带上内容指纹（?v=…）：Cloudflare 会把这些文件在边缘缓存好几天，
 // 不带指纹时新部署的样式/脚本拿到的还是旧版（2026-12-27 明暗按钮没样式、点了没反应就是这样）
+const VENDOR_DIR = path.join(HERE, 'vendor');
+const VENDOR_PREFIX = VENDOR_DIR + path.sep;
+const VENDOR_REF_RE = /(\s(?:src|href)=")\/_vendor\/([^"?#]+)"/g;
 const VENDOR_VER = new Map(); // rel -> { mtimeMs, size, v }
+const VENDOR_VER_INFLIGHT = new Map(); // rel -> { mtimeMs, size, promise }
 function vendorVersion(rel) {
-  const f = path.resolve(HERE, 'vendor', rel);
-  if (!f.startsWith(path.join(HERE, 'vendor') + path.sep)) return '';
+  const f = path.resolve(VENDOR_DIR, rel);
+  if (!f.startsWith(VENDOR_PREFIX)) return '';
   let st;
   try { st = fs.statSync(f); } catch { return ''; }
   const hit = VENDOR_VER.get(rel);
@@ -52,13 +56,132 @@ function vendorVersion(rel) {
   VENDOR_VER.set(rel, { mtimeMs: st.mtimeMs, size: st.size, v });
   return v;
 }
+async function vendorVersionAsync(rel) {
+  const f = path.resolve(VENDOR_DIR, rel);
+  if (!f.startsWith(VENDOR_PREFIX)) return '';
+  let st;
+  try { st = await fsp.stat(f); } catch { return ''; }
+  const hit = VENDOR_VER.get(rel);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.v;
+  const inflight = VENDOR_VER_INFLIGHT.get(rel);
+  if (inflight && inflight.mtimeMs === st.mtimeMs && inflight.size === st.size) return inflight.promise;
+  const entry = { mtimeMs: st.mtimeMs, size: st.size, promise: null };
+  entry.promise = fsp.readFile(f).then(
+    (buf) => {
+      const v = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 10);
+      VENDOR_VER.set(rel, { mtimeMs: st.mtimeMs, size: st.size, v });
+      return v;
+    },
+    () => '',
+  ).finally(() => {
+    if (VENDOR_VER_INFLIGHT.get(rel) === entry) VENDOR_VER_INFLIGHT.delete(rel);
+  });
+  VENDOR_VER_INFLIGHT.set(rel, entry);
+  return entry.promise;
+}
+function collectVendorRefs(str) {
+  const rels = new Set();
+  for (const m of String(str ?? '').matchAll(VENDOR_REF_RE)) rels.add(m[2]);
+  return [...rels];
+}
+async function resolveVendorVersionsAsync(rels) {
+  if (!rels.length) return { key: '', verMap: null };
+  const vers = await Promise.all(rels.map((rel) => vendorVersionAsync(rel)));
+  const verMap = new Map();
+  for (let i = 0; i < rels.length; i++) verMap.set(rels[i], vers[i]);
+  return { key: vers.join('|'), verMap };
+}
+function applyVendorVersions(str, verMap) {
+  if (!verMap || !verMap.size) return str;
+  return str.replace(VENDOR_REF_RE, (m, pre, rel) => {
+    const v = verMap.get(rel);
+    return v ? `${pre}/_vendor/${rel}?v=${v}"` : m;
+  });
+}
 export function versionVendorRefs(body) {
-  return String(body ?? '').replace(/(\s(?:src|href)=")\/_vendor\/([^"?#]+)"/g, (m, pre, rel) => {
+  return String(body ?? '').replace(VENDOR_REF_RE, (m, pre, rel) => {
     const v = vendorVersion(rel);
     return v ? `${pre}/_vendor/${rel}?v=${v}"` : m;
   });
 }
-function html(res, body) { return sendPage(res, versionVendorRefs(body)); }
+export async function versionVendorRefsAsync(body) {
+  const s = String(body ?? '');
+  const rels = collectVendorRefs(s);
+  if (!rels.length) return s;
+  const { verMap } = await resolveVendorVersionsAsync(rels);
+  return applyVendorVersions(s, verMap);
+}
+function createStaticTemplateCache(filePath, placeholder) {
+  let cache = null; // { mtimeMs, size, rels, beforeRaw, afterRaw, rawTpl, vendorKey, before, after, versionedTpl }
+  let inflight = null; // { mtimeMs, size, promise }
+  return async function getShell() {
+    const st = await fsp.stat(filePath);
+    if (cache && cache.mtimeMs === st.mtimeMs && cache.size === st.size) {
+      const { key, verMap } = await resolveVendorVersionsAsync(cache.rels);
+      if (key === cache.vendorKey) return cache;
+      const before = cache.beforeRaw !== null ? applyVendorVersions(cache.beforeRaw, verMap) : null;
+      const after = cache.afterRaw !== null ? applyVendorVersions(cache.afterRaw, verMap) : null;
+      const versionedTpl = cache.rawTpl !== null ? applyVendorVersions(cache.rawTpl, verMap) : null;
+      cache = { ...cache, vendorKey: key, before, after, versionedTpl };
+      return cache;
+    }
+    if (inflight && inflight.mtimeMs === st.mtimeMs && inflight.size === st.size) {
+      return inflight.promise;
+    }
+    const entry = { mtimeMs: st.mtimeMs, size: st.size, promise: null };
+    entry.promise = (async () => {
+      const tpl = await fsp.readFile(filePath, 'utf8');
+      const idx = tpl.indexOf(placeholder);
+      const beforeRaw = idx !== -1 ? tpl.slice(0, idx) : null;
+      const afterRaw = idx !== -1 ? tpl.slice(idx + placeholder.length) : null;
+      const rawTpl = idx === -1 ? tpl : null;
+      const rels = collectVendorRefs(tpl);
+      const { key, verMap } = await resolveVendorVersionsAsync(rels);
+      const before = beforeRaw !== null ? applyVendorVersions(beforeRaw, verMap) : null;
+      const after = afterRaw !== null ? applyVendorVersions(afterRaw, verMap) : null;
+      const versionedTpl = rawTpl !== null ? applyVendorVersions(rawTpl, verMap) : null;
+      cache = { mtimeMs: st.mtimeMs, size: st.size, rels, beforeRaw, afterRaw, rawTpl, vendorKey: key, before, after, versionedTpl };
+      return cache;
+    })().finally(() => {
+      if (inflight === entry) inflight = null;
+    });
+    inflight = entry;
+    return entry.promise;
+  };
+}
+const getHomeShell = createStaticTemplateCache(path.join(HERE, 'home.html'), '__HOME_JSON__');
+const getProfileShell = createStaticTemplateCache(path.join(HERE, 'profile.html'), '__PROFILE_JSON__');
+let topicVendorShellCache = null; // { baseShell, rels, vendorKey, shell }
+async function versionTopicShellAsync(baseShell) {
+  if (topicVendorShellCache && topicVendorShellCache.baseShell === baseShell) {
+    const { key, verMap } = await resolveVendorVersionsAsync(topicVendorShellCache.rels);
+    if (key === topicVendorShellCache.vendorKey) return topicVendorShellCache.shell;
+    const shell = {
+      p0: baseShell.p0 !== null ? applyVendorVersions(baseShell.p0, verMap) : null,
+      p1: baseShell.p1 !== null ? applyVendorVersions(baseShell.p1, verMap) : null,
+      p2: baseShell.p2 !== null ? applyVendorVersions(baseShell.p2, verMap) : null,
+      p3: baseShell.p3 !== null ? applyVendorVersions(baseShell.p3, verMap) : null,
+      raw: baseShell.raw !== null ? applyVendorVersions(baseShell.raw, verMap) : null,
+    };
+    topicVendorShellCache = { baseShell, rels: topicVendorShellCache.rels, vendorKey: key, shell };
+    return shell;
+  }
+  const relSet = new Set();
+  for (const part of [baseShell.p0, baseShell.p1, baseShell.p2, baseShell.p3, baseShell.raw]) {
+    if (part !== null) for (const rel of collectVendorRefs(part)) relSet.add(rel);
+  }
+  const rels = [...relSet];
+  const { key, verMap } = await resolveVendorVersionsAsync(rels);
+  const shell = {
+    p0: baseShell.p0 !== null ? applyVendorVersions(baseShell.p0, verMap) : null,
+    p1: baseShell.p1 !== null ? applyVendorVersions(baseShell.p1, verMap) : null,
+    p2: baseShell.p2 !== null ? applyVendorVersions(baseShell.p2, verMap) : null,
+    p3: baseShell.p3 !== null ? applyVendorVersions(baseShell.p3, verMap) : null,
+    raw: baseShell.raw !== null ? applyVendorVersions(baseShell.raw, verMap) : null,
+  };
+  topicVendorShellCache = { baseShell, rels, vendorKey: key, shell };
+  return shell;
+}
 const { settings, settingsAsync, allowedVideoRoots, allowedVideoRootsAsync, spawnClaude, spawnAgy } = createPermissions({ root: ROOT, readJson, readJsonAsync });
 const LOG_FILE = path.join(ROOT, 'server.log');
 const SELF = fileURLToPath(import.meta.url);
@@ -197,18 +320,18 @@ async function handle(req, res) {
   const parts = url.pathname.split('/').filter(Boolean);
 
   // 首页：学过的项目，和开新项目的输入框
-  if (!parts.length) return html(res, await homePage(req));
+  if (!parts.length) return sendPage(res, await homePage(req));
   // 一门课的页：这门课的每一集。项目名里没有下划线，不会撞上
   if (parts[0] === '_course' && parts.length === 2 && req.method === 'GET') {
     if (!url.pathname.endsWith('/')) { res.writeHead(302, { Location: url.pathname + '/' }); return res.end(); }
     let id;
     try { id = decodeURIComponent(parts[1]); } catch { return json(res, 400, { error: 'path' }); }
-    return html(res, await homePage(req, id));
+    return sendPage(res, await homePage(req, id));
   }
   // 学习画像：做梦整理出来的，能看能改
   if (parts[0] === '_profile' && parts.length === 1 && req.method === 'GET') {
     if (!url.pathname.endsWith('/')) { res.writeHead(302, { Location: url.pathname + '/' }); return res.end(); }
-    return html(res, await profilePage(req));
+    return sendPage(res, await profilePage(req));
   }
   if (parts[0] === 'api') {
     if (req.method === 'GET' && parts[1] === 'profile') return sendProfile(req, res);
@@ -232,14 +355,14 @@ async function handle(req, res) {
     }
     // 上次停的那一页与首屏 QA 快照跟着页面一起给，打开就直接画，不先闪一下开头页也不多等 api/col
     const initDataPromise = loadColSnapshot(path.join(dir, 'data', 'qa')).then(getInlineHydrateData);
-    return html(res, await renderTopicAsync(dir, async (t) => {
+    return sendPage(res, await renderTopicAsync(dir, async (t) => {
       if (!t) return null;
       const [o, at] = await Promise.all([
         servedTopicAsync(t, dir),
         readJsonAsync(path.join(dir, 'last.json')),
       ]);
       return o && at && typeof at.t === 'string' ? Object.assign({}, o, { lastPage: at.t }) : o;
-    }, initDataPromise));
+    }, initDataPromise, versionTopicShellAsync));
   }
   // 课程项目：截图在项目的 media/ 里；视频是 topic.json 里 course.video 写的那一个文件，字幕走同目录或显式配置的 .vtt
   if (req.method === 'GET' && parts[1] === 'media' && parts.length === 3) return sendMedia(req, res, dir, parts[2]);
@@ -786,13 +909,14 @@ async function sendHome(req, res, course) {
 }
 // course：打开的是哪门课的页（没有就是首页）
 async function homePage(req, course) {
-  const [tpl, baseSnap] = await Promise.all([
-    fsp.readFile(path.join(HERE, 'home.html'), 'utf8'),
+  const [shell, baseSnap] = await Promise.all([
+    getHomeShell(),
     getHomeSnapshot(),
   ]);
   const snap = course ? getCourseHomeSnapshot(baseSnap, course) : baseSnap;
   const { etag } = snapshotVariant(req, snap);
-  return tpl.replace('__HOME_JSON__', () => embed({ ...snap.data, etag, svgPolicy: SVG_POLICY, ...(course ? { course } : {}) }));
+  const jsonText = embed({ ...snap.data, etag, svgPolicy: SVG_POLICY, ...(course ? { course } : {}) });
+  return shell.before !== null ? shell.before + jsonText + shell.after : shell.versionedTpl.replace('__HOME_JSON__', () => jsonText);
 }
 
 // ---------- 开新项目 ----------
@@ -2338,9 +2462,10 @@ function sendProfileSnapNoStore(res, snap) {
   return sendJsonSnapshot(res.req, res, snap, 'no-store');
 }
 async function profilePage(req) {
-  const [tpl, snap] = await Promise.all([fsp.readFile(path.join(HERE, 'profile.html'), 'utf8'), getProfileSnapshot()]);
+  const [shell, snap] = await Promise.all([getProfileShell(), getProfileSnapshot()]);
   const { etag } = snapshotVariant(req, snap);
-  return tpl.replace('__PROFILE_JSON__', () => embed({ ...snap.data, etag, gate: hasPasswordGate() }));
+  const jsonText = embed({ ...snap.data, etag, gate: hasPasswordGate() });
+  return shell.before !== null ? shell.before + jsonText + shell.after : shell.versionedTpl.replace('__PROFILE_JSON__', () => jsonText);
 }
 // 页面要的：学习习惯、每一科写了什么、这一科各个项目里的点分到哪一档、依据是哪个回答
 async function profileView() {
