@@ -156,13 +156,16 @@ export function renderTopic(dir, serve = (t) => t, initData = null) {
   return fillStaticShell(getStaticShellSync(), topic, initData);
 }
 
-export async function renderTopicAsync(dir, serve = (t) => t, initData = null) {
-  const [rawTopic, shell, resolvedInit] = await Promise.all([
+export async function renderTopicAsync(dir, serve = (t) => t, initData = null, transformShell = null) {
+  const [rawTopic, baseShell, resolvedInit] = await Promise.all([
     readJsonAsync(path.join(dir, 'topic.json')),
     getStaticShellAsync(),
     initData,
   ]);
-  const topic = await serve(rawTopic);
+  const [topic, shell] = await Promise.all([
+    serve(rawTopic),
+    typeof transformShell === 'function' ? transformShell(baseShell) : baseShell,
+  ]);
   if (!topic) return null;
   return fillStaticShell(shell, topic, resolvedInit);
 }
