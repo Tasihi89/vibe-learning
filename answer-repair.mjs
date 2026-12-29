@@ -45,12 +45,36 @@ function parseSegment(seg) {
   return { obj: null, normalized: false, error: String(err && err.message || err).slice(0, 80) };
 }
 
-// 按大括号切出回答里的每个对象，记下它在原文里的起止位置（和 visual-validator 的 parseAnswerObjects 同一套切法）。
-// 返回 { slots: [{ start, end, raw, obj, normalized, parseError, truncated }] }；最后一个没写完的对象也算一个槽（truncated）
+// 判断位置 i 的 '{' 是否位于合法 NDJSON 块边界：文本开头、行首（允许前导空白或 Markdown 代码围栏）或紧邻前一个已闭合 JSON 对象之后
+function isBlockBoundary(src, i, lastSlotEnd) {
+  if (i === 0) return true;
+  if (lastSlotEnd >= 0 && /^[ \t\r\n]*$/.test(src.slice(lastSlotEnd, i))) return true;
+  const lineStart = src.lastIndexOf('\n', i - 1) + 1;
+  const prefix = src.slice(lineStart, i);
+  if (/^[ \t]*$/.test(prefix)) return true;
+  if (/^[ \t]*```[a-zA-Z0-9_-]*[ \t]*$/.test(prefix)) return true;
+  return false;
+}
+
+// 合法 JSON 对象键前缀（如 {"t":、{"md":、{"svg":、{"kind": 等带引号键名）或空对象 {}
+const JSON_OBJECT_KEY_PREFIX_RE = /^\{\s*"(?:[^"\\\r\n]|\\.)+"\s*:/;
+const EMPTY_JSON_OBJECT_RE = /^\{\s*\}/;
+function hasJsonKeyPrefix(s) {
+  return JSON_OBJECT_KEY_PREFIX_RE.test(String(s ?? ''));
+}
+function looksLikeJsonObjectStart(src, i) {
+  const head = src.slice(i, i + 512);
+  return JSON_OBJECT_KEY_PREFIX_RE.test(head) || EMPTY_JSON_OBJECT_RE.test(head);
+}
+
+// 按严格 NDJSON 块边界切出回答里的每个对象，记下它在原文里的起止位置。
+// 仅当顶层 '{' 位于合法块边界且内部可解析为 JSON 对象或以带引号键名前缀开头时，才切分为槽位；
+// 行内 LaTeX 参数与代码大括号不会被误切为槽位或截断槽位。
+// 返回 { slots: [{ start, end, raw, obj, normalized, parseError, truncated, atBoundary }] }
 export function scanAnswer(text) {
   const src = String(text ?? '');
   const slots = [];
-  let depth = 0, start = -1, inStr = false, escp = false;
+  let depth = 0, start = -1, inStr = false, escp = false, lastSlotEnd = -1;
   for (let i = 0; i < src.length; i++) {
     const ch = src[i];
     if (inStr) {
@@ -60,18 +84,31 @@ export function scanAnswer(text) {
       continue;
     }
     if (ch === '"') { if (depth > 0) inStr = true; continue; }
-    if (ch === '{') { if (depth === 0) start = i; depth++; }
-    else if (ch === '}' && depth > 0) {
+    if (ch === '{') {
+      if (depth === 0) {
+        if (!isBlockBoundary(src, i, lastSlotEnd) || !looksLikeJsonObjectStart(src, i)) continue;
+        start = i;
+      }
+      depth++;
+    } else if (ch === '}' && depth > 0) {
       depth--;
       if (depth === 0) {
         const raw = src.slice(start, i + 1);
         const p = parseSegment(raw);
-        slots.push({ start, end: i + 1, raw, obj: p.obj, normalized: p.normalized, parseError: p.obj ? null : p.error, truncated: false });
+        if (p.obj || hasJsonKeyPrefix(raw)) {
+          slots.push({ start, end: i + 1, raw, obj: p.obj, normalized: p.normalized, parseError: p.obj ? null : p.error, truncated: false, atBoundary: true });
+          lastSlotEnd = i + 1;
+        }
         start = -1;
       }
     }
   }
-  if (depth > 0 && start >= 0) slots.push({ start, end: src.length, raw: src.slice(start), obj: null, normalized: false, parseError: '这一块没写完（大括号没闭合），回答可能被截断了', truncated: true });
+  if (depth > 0 && start >= 0) {
+    const raw = src.slice(start);
+    if (hasJsonKeyPrefix(raw)) {
+      slots.push({ start, end: src.length, raw, obj: null, normalized: false, parseError: '这一块没写完（大括号没闭合），回答可能被截断了', truncated: true, atBoundary: true });
+    }
+  }
   return { slots };
 }
 
@@ -345,14 +382,20 @@ export async function repairAnswer({ text, question = '', context = null, run, o
     });
   }
 
-  // 收尾：修好的换上；修不好的，能照原样显示的留着（页面清一遍再画），实在画不了的只去掉这一块
+  // 收尾：修好的换上；修不好的，能照原样显示的留着（页面清一遍再画），实在画不了的只去掉合法 NDJSON 块槽位
   for (const t of targets) {
     const s = slots[t.idx];
-    if (t.fixed) { s.raw = JSON.stringify(t.obj); s.obj = t.obj; s.rewritten = true; result.repaired++; continue; }
+    const safeBlockSlot = s.synthetic || (s.atBoundary !== false && (s.obj != null || hasJsonKeyPrefix(s.raw)));
+    if (t.fixed) {
+      if (!safeBlockSlot) continue;
+      s.raw = JSON.stringify(t.obj); s.obj = t.obj; s.rewritten = true; result.repaired++; continue;
+    }
     if (t.best && t.best.renderable) {
+      if (!safeBlockSlot) continue;
       s.obj = t.best.obj; s.raw = JSON.stringify(t.best.obj); s.rewritten = true; result.bestEffort++;
       continue;
     }
+    if (!safeBlockSlot) continue;
     s.dropped = true; result.dropped++;
   }
   let insert = null;
@@ -362,7 +405,7 @@ export async function repairAnswer({ text, question = '', context = null, run, o
     result.inserted = 1;
   }
 
-  const touched = prose ? (insert != null) : (slots.some((s) => s.rewritten || s.dropped) || insert != null);
+  const touched = slots.some((s) => s.rewritten || s.dropped) || insert != null;
   if (touched) {
     // 拼回去：没动的块和块之间的原文原样保留，改了的换成新的一行，去掉的留空，补的图插在第一段话后面
     let at = slots.findIndex((s) => !s.dropped && s.obj && (s.obj.t === 'text' || s.obj.t === 'fold'));
