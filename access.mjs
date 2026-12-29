@@ -389,22 +389,54 @@ function createGemini(file) {
   return { get, register };
 }
 // 自己来注册的应用（眼下只有 Gemini）。注册本身什么也拿不到：回调只能是 Google 的，拿通行证还得他在授权页输密码同意
-const DCR_MAX = 20;
+const DCR_PENDING_MAX_PER_IP = 10;
+const DCR_MAX = 200;
+const DCR_PENDING_MS = 24 * 3600 * 1000;
+const DCR_WINDOW_MS = 60 * 1000;
+const DCR_IP_LIMIT = 10;
+const DCR_GLOBAL_LIMIT = 200;
+const DCR_MAP_MAX = 5000;
 function createRegistered(file, inUse) {
   const read = () => { try { const { clients } = JSON.parse(fs.readFileSync(file, 'utf8')); return Array.isArray(clients) ? clients : []; } catch { return []; } };
+  const expiredPending = (c, now) => typeof c.exp === 'number' && c.exp <= now && !inUse(c.id);
+  const oldestIndex = (clients, pred) => {
+    let best = -1;
+    let bestAt = Infinity;
+    for (let i = 0; i < clients.length; i++) {
+      if (!pred(clients[i])) continue;
+      const at = typeof clients[i].at === 'number' ? clients[i].at : 0;
+      if (at < bestAt) { bestAt = at; best = i; }
+    }
+    return best;
+  };
   const get = (id) => {
     if (!/^vl-dcr-[A-Za-z0-9_-]{16}$/.test(id || '')) return null;
     const c = read().find((x) => x.id === id);
-    return c && Array.isArray(c.redirects) && c.redirects.every((r) => GOOGLE_CALLBACK.test(r)) ? { ...GEMINI, note: DCR_NOTE, id: c.id, redirects: c.redirects, ...(c.secret ? { secret: c.secret } : {}) } : null;
+    if (!c || expiredPending(c, Date.now())) return null;
+    return Array.isArray(c.redirects) && c.redirects.every((r) => GOOGLE_CALLBACK.test(r)) ? { ...GEMINI, note: DCR_NOTE, id: c.id, redirects: c.redirects, ...(c.secret ? { secret: c.secret } : {}) } : null;
   };
-  const register = (redirects, confidential) => {
+  const register = (redirects, confidential, ip = '') => {
+    const now = Date.now();
     const id = 'vl-dcr-' + crypto.randomBytes(12).toString('base64url');
     const secret = confidential ? 'vls_' + crypto.randomBytes(32).toString('base64url') : '';
-    let clients = [...read(), { id, redirects, ...(secret ? { secret: sha256(secret) } : {}), at: Date.now() }];
-    // 太多了就先丢最早的、还没换到通行证的
-    while (clients.length > DCR_MAX) {
-      const i = clients.findIndex((c) => !inUse(c.id));
-      clients.splice(i < 0 ? 0 : i, 1);
+    const ipHash = ip ? sha256(ip) : '';
+    let clients = [
+      ...read().filter((c) => !expiredPending(c, now)),
+      { id, redirects, ...(secret ? { secret: sha256(secret) } : {}), at: now, exp: now + DCR_PENDING_MS, ...(ipHash ? { ip: ipHash } : {}) },
+    ];
+    // 先按来源 IP 隔离未换通行证的待授权记录：超出单 IP 上限时只淘汰同 IP 最早的待授权记录
+    const sameIpPending = (c) => !inUse(c.id) && (c.ip || '') === ipHash;
+    while (clients.filter(sameIpPending).length > DCR_PENDING_MAX_PER_IP) {
+      const i = oldestIndex(clients, sameIpPending);
+      if (i < 0) break;
+      clients.splice(i, 1);
+    }
+    // 全部待授权记录整体超出全局上限时，再按创建时间淘汰最早的未授权记录；已换通行证的始终保留
+    const anyPending = (c) => !inUse(c.id);
+    while (clients.filter(anyPending).length > DCR_MAX) {
+      const i = oldestIndex(clients, anyPending);
+      if (i < 0) break;
+      clients.splice(i, 1);
     }
     writePrivate(file, { clients });
     return { id, secret };
@@ -511,7 +543,8 @@ export function createAccess({ root, port, here, json, agentKind }) {
   const registered = createRegistered(path.join(root, 'mcp-clients.json'), (id) => grants.uses(id));
   const appOf = (id) => FIXED_APPS.find((a) => a.id === id) || [gemini.get()].find((a) => a && a.id === id) || registered.get(id) || null;
   const redirectsOf = (app) => app.redirects || [app.redirect];
-  let dcrWindow = [];
+  const dcrWindows = new Map(); // ip -> 最近一分钟内的注册时间
+  let dcrGlobalWindow = [];
   // 和登录 cookie 一样带上密码哈希的指纹：换了密码，通行证全部失效
   const passwordMark = (h) => crypto.createHmac('sha256', sessionSecret()).update('mcp|' + h).digest('hex');
   const only = (p, k) => { const a = p.getAll(k); return a.length === 1 ? a[0] : ''; };
@@ -593,15 +626,30 @@ export function createAccess({ root, port, here, json, agentKind }) {
     c.grant = g.id;
     send(g.tokens);
   }
-  // 应用自己来注册（Gemini 只走这条）。只收 Google 的回调，一分钟最多 10 个
+  // 应用自己来注册（Gemini 只走这条）。只收 Google 的回调，按来源 IP 每分钟最多 10 个，并设全局保护上限
   async function register(req, res) {
     if (req.method !== 'POST') return json(res, 405, { error: 'method' });
     let m;
     try { m = JSON.parse((await readRaw(req, 16384)) || ''); } catch { m = null; }
     // 收完正文再数：先数的话，一批同时发来的请求都能过
     const now = Date.now();
-    dcrWindow = dcrWindow.filter((t) => now - t < 60000);
-    if (dcrWindow.length >= 10) return json(res, 429, { error: 'slow_down' });
+    const ip = clientIp(req) || 'unknown';
+    dcrGlobalWindow = dcrGlobalWindow.filter((t) => now - t < DCR_WINDOW_MS);
+    const ipTimes = (dcrWindows.get(ip) || []).filter((t) => now - t < DCR_WINDOW_MS);
+    if (ipTimes.length) dcrWindows.set(ip, ipTimes); else dcrWindows.delete(ip);
+    if (dcrWindows.size > DCR_MAP_MAX) {
+      for (const [k, times] of dcrWindows) {
+        const active = times.filter((t) => now - t < DCR_WINDOW_MS);
+        if (active.length) dcrWindows.set(k, active); else dcrWindows.delete(k);
+      }
+      if (dcrWindows.size > DCR_MAP_MAX) {
+        for (const k of dcrWindows.keys()) {
+          dcrWindows.delete(k);
+          if (dcrWindows.size <= DCR_MAP_MAX) break;
+        }
+      }
+    }
+    if (ipTimes.length >= DCR_IP_LIMIT || dcrGlobalWindow.length >= DCR_GLOBAL_LIMIT) return json(res, 429, { error: 'slow_down' });
     const bad = (d) => json(res, 400, { error: 'invalid_client_metadata', error_description: d });
     if (!m || typeof m !== 'object' || Array.isArray(m)) return bad('body');
     const uris = m.redirect_uris;
@@ -611,8 +659,10 @@ export function createAccess({ root, port, here, json, agentKind }) {
     for (const [k, ok] of [['grant_types', ['authorization_code', 'refresh_token']], ['response_types', ['code']]]) {
       if (m[k] !== undefined && (!Array.isArray(m[k]) || !m[k].every((x) => ok.includes(x)))) return bad(k);
     }
-    dcrWindow.push(now);
-    const { id, secret } = registered.register([...new Set(uris)], method !== 'none');
+    ipTimes.push(now);
+    dcrWindows.set(ip, ipTimes);
+    dcrGlobalWindow.push(now);
+    const { id, secret } = registered.register([...new Set(uris)], method !== 'none', ip);
     count('mcp_register');
     json(res, 201, {
       client_id: id, ...(secret ? { client_secret: secret, client_secret_expires_at: 0 } : {}), client_id_issued_at: Math.floor(now / 1000),
