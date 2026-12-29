@@ -452,7 +452,18 @@ export function validateBlockMath(b, opts = {}) {
   return { ok: errors.length === 0, errors };
 }
 
-// 按大括号切出回答里的每个 JSON 对象（与前端 template.html 保持一致）
+// 检查 JSON 块之外的区间是否残留非空白文本（忽略纯空白与可选 Markdown 代码围栏标记）
+function hasNonFenceResidual(segment) {
+  if (!segment) return false;
+  const cleaned = segment
+    .split(/\r?\n/)
+    .filter((line) => !/^[ \t]*```[a-zA-Z0-9_-]*[ \t]*$/.test(line))
+    .join('')
+    .trim();
+  return cleaned.length > 0;
+}
+
+// 按大括号切出回答里的每个 JSON 对象，并拦截块外非空白残余文本
 export function parseAnswerObjects(text) {
   const src = String(text ?? '');
   if (!src.trim()) {
@@ -461,6 +472,7 @@ export function parseAnswerObjects(text) {
   const objs = [];
   let depth = 0;
   let start = -1;
+  let lastEnd = 0;
   let inStr = false;
   let escp = false;
   let n = 0;
@@ -473,8 +485,16 @@ export function parseAnswerObjects(text) {
       continue;
     }
     if (ch === '"') { if (depth > 0) inStr = true; continue; }
-    if (ch === '{') { if (depth === 0) start = i; depth++; }
-    else if (ch === '}' && depth > 0) {
+    if (ch === '{') {
+      if (depth === 0) {
+        if (hasNonFenceResidual(src.slice(lastEnd, i))) {
+          const msg = 'JSON 块外存在非空白残余文本，回答格式被破坏或混入了普通文本';
+          return { ok: false, objs, error: msg, errors: [msg] };
+        }
+        start = i;
+      }
+      depth++;
+    } else if (ch === '}' && depth > 0) {
       depth--;
       if (depth === 0) {
         n++;
@@ -495,6 +515,7 @@ export function parseAnswerObjects(text) {
           return { ok: false, objs, error: msg, errors: [msg] };
         }
         objs.push(o);
+        lastEnd = i + 1;
         start = -1;
       }
     }
@@ -505,6 +526,10 @@ export function parseAnswerObjects(text) {
   }
   if (!objs.length) {
     const msg = '回答里没有一行 JSON（要照回答格式一行一个 JSON 对象）';
+    return { ok: false, objs, error: msg, errors: [msg] };
+  }
+  if (hasNonFenceResidual(src.slice(lastEnd))) {
+    const msg = 'JSON 块外存在非空白残余文本，回答格式被破坏或混入了普通文本';
     return { ok: false, objs, error: msg, errors: [msg] };
   }
   return { ok: true, objs, error: null, errors: [] };
