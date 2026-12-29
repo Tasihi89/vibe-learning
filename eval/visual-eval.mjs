@@ -449,17 +449,30 @@ export const MEASURE_DARK_CONTRAST = `(() => {
         if (!hasDirect) continue;
       }
       const cs = getComputedStyle(el);
-      if (!cs.fill || cs.fill === 'none') continue;
-      const fg = parseCssRgba(cs.fill);
-      if (!fg || fg.a <= 0) continue;
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) continue;
+      const elScale = ctmScale(el.getScreenCTM && el.getScreenCTM()) || baseScale;
+      const fontPx = (parseFloat(cs.fontSize) || 14) * elScale;
+      const required = isLargeText(fontPx, cs.fontWeight) ? 3.0 : 4.5;
       const effOp = effectiveOpacity(el, svg);
       const fillOp = parseFloat(cs.fillOpacity);
       const fgAlpha = effOp * (Number.isFinite(fillOp) ? Math.min(1, Math.max(0, fillOp)) : 1);
-      if (fgAlpha <= 0) continue;
-      const elScale = ctmScale(el.getScreenCTM && el.getScreenCTM()) || baseScale;
-      const fontPx = (parseFloat(cs.fontSize) || 14) * elScale;
+      const fillNone = !cs.fill || cs.fill === 'none';
+      const fg = fillNone ? null : parseCssRgba(cs.fill);
+      if (fillNone || (fg && fg.a <= 0) || fgAlpha <= 0) {
+        const bgs = sampleBackgrounds(el, rect);
+        checked++;
+        issues.push({
+          kind: 'svg-text',
+          text: String(txt || '').replace(/\\s+/g, ' ').trim().slice(0, 40),
+          fg: fillNone ? 'none' : (fg ? fmtRgb(fg) : String(cs.fill)),
+          bg: fmtRgb(bgs[0] || baseBg),
+          ratio: 0,
+          required,
+        });
+        continue;
+      }
+      if (!fg) continue;
       const bgs = sampleBackgrounds(el, rect);
       evalContrast('svg-text', txt, fg, fgAlpha, bgs, fontPx, cs.fontWeight);
     }
