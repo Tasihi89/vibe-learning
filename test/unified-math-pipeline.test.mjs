@@ -601,10 +601,11 @@ test('SVG inline mixed text and tspan segments do not overlap (including middle/
               }
             }
           }
+          const fos = [];
           for (const fo of g.querySelectorAll('foreignObject.vlm-fo')) {
             const span = fo.querySelector('.vlm') || fo;
             const r = span.getBoundingClientRect();
-            rects.push({
+            const foInfo = {
               kind: 'fo',
               text: (fo.textContent || '').trim(),
               katexCount: fo.querySelectorAll('.katex').length,
@@ -613,7 +614,26 @@ test('SVG inline mixed text and tspan segments do not overlap (including middle/
               right: r.right,
               top: r.top,
               bottom: r.bottom,
-            });
+            };
+            fos.push(foInfo);
+            const segs = [...fo.querySelectorAll('.vlm-seg')];
+            if (segs.length) {
+              for (const seg of segs) {
+                const sr = seg.getBoundingClientRect();
+                if (sr.width > 0 && sr.height > 0) {
+                  rects.push({
+                    kind: seg.querySelector('.katex') ? 'fo-math' : 'fo-seg',
+                    text: (seg.textContent || '').trim(),
+                    left: sr.left,
+                    right: sr.right,
+                    top: sr.top,
+                    bottom: sr.bottom,
+                  });
+                }
+              }
+            } else {
+              rects.push(foInfo);
+            }
           }
           const overlaps = [];
           for (let i = 0; i < rects.length; i++) {
@@ -627,7 +647,7 @@ test('SVG inline mixed text and tspan segments do not overlap (including middle/
               }
             }
           }
-          return { rects, overlaps };
+          return { rects, fos, overlaps };
         };
         return {
           c1: measureGroup('.case-1'),
@@ -639,15 +659,14 @@ test('SVG inline mixed text and tspan segments do not overlap (including middle/
 
       for (const [name, g] of Object.entries(res)) {
         assert.ok(g.rects.length >= 3, `${name} should have >= 3 rendered segments, got ${JSON.stringify(g.rects)}`);
-        const fos = g.rects.filter((r) => r.kind === 'fo');
-        assert.equal(fos.length, 1, `${name} should have 1 math foreignObject`);
-        assert.ok(fos[0].katexCount >= 1, `${name} foreignObject should render .katex`);
-        assert.equal(fos[0].nudged, false, `${name} foreignObject should stay on the same line without vertical collision nudge`);
+        assert.equal(g.fos.length, 1, `${name} should have 1 math foreignObject`);
+        assert.ok(g.fos[0].katexCount >= 1, `${name} foreignObject should render .katex`);
+        assert.equal(g.fos[0].nudged, false, `${name} foreignObject should stay on the same line without vertical collision nudge`);
         assert.deepEqual(g.overlaps, [], `${name} segments must not overlap: ${JSON.stringify(g)}`);
       }
       // Verify left-to-right ordering on case 2: "速度" < "$v$" < "很快"
       const c2Speed = res.c2.rects.find((r) => r.text.includes('速度'));
-      const c2V = res.c2.rects.find((r) => r.kind === 'fo');
+      const c2V = res.c2.rects.find((r) => r.kind === 'fo-math' || r.kind === 'fo');
       const c2Fast = res.c2.rects.find((r) => r.text.includes('很快'));
       assert.ok(c2Speed && c2V && c2Fast, `case 2 should contain all 3 segments: ${JSON.stringify(res.c2.rects)}`);
       assert.ok(c2Speed.right <= c2V.left + 1, `速度 (${c2Speed.right}) should be left of $v$ (${c2V.left})`);
