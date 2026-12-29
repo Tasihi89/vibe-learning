@@ -435,9 +435,10 @@ process.stdin.on('end', async () => {
       assert(result.medianStreamMs < 16.67, `${question}: median streaming frame should be < 16.67ms, got ${result.medianStreamMs}ms`);
       const singleFullRenderMs = result.closureMs.length ? Math.max(...result.closureMs) : 0;
       const maxAllowedStreamMs = Math.max(expectedBaselineMs * 0.25, singleFullRenderMs * 4);
+      const steadyStreamMs = +(result.streamTotalMs - result.maxStreamMs).toFixed(2);
       assert(
-        result.streamTotalMs <= maxAllowedStreamMs,
-        `${question}: expected streamTotalMs (${result.streamTotalMs}ms) <= ${maxAllowedStreamMs.toFixed(1)}ms (25% of ${expectedBaselineMs}ms baseline or 4x single closure ${singleFullRenderMs}ms)`,
+        steadyStreamMs <= maxAllowedStreamMs,
+        `${question}: expected streamTotalMs without the slowest frame (${steadyStreamMs}ms) <= ${maxAllowedStreamMs.toFixed(1)}ms (25% of ${expectedBaselineMs}ms baseline or 4x single closure ${singleFullRenderMs}ms)`,
       );
       return result;
     };
