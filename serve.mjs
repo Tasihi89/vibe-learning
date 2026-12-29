@@ -3611,14 +3611,17 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
     console.log(new Date().toISOString(), '视觉校验未通过，定向修图', path.basename(dir), qa?.id || '-', lastValidation.errors.join('；'));
     const t0 = Date.now();
     const threadCtx = await resolveThreadRepairContext(dir, qa0);
+    const effectiveRetell = (qa0 && qa0.retell) || threadCtx.retell || null;
+    const detailMode = body?.qa?.detailMode === true && !isCard && !inRetell && !effectiveRetell;
     rep = await repairAnswer({
       text: finalResult.text,
       question: qa0 ? qa0.q : '',
       context: {
         card: isCard,
         anchor: (qa0 && qa0.anchor) || threadCtx.anchor || null,
-        retell: (qa0 && qa0.retell) || threadCtx.retell || null,
+        retell: effectiveRetell,
         brief: typeof stored?.brief === 'string' ? stored.brief : '',
+        detailMode,
       },
       maxAttempts: Math.max(0, MAX_REPAIR_ATTEMPTS - repairAttempts),
       requireView: !(askBack && /"ask"\s*:\s*true/.test(finalResult.text)), // 追问写坏了格式只修字，不补图

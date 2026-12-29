@@ -768,6 +768,341 @@ test('headless Chrome verifies dark-mode contrast guard fixes bare-canvas text a
   assert.ok(darkRes2.tHardCr >= 4.5 && darkRes2.tMarkInkCr >= 4.5 && darkRes2.boxMarkerCr >= 4.5 && darkRes2.boxBareHardCr >= 4.5);
 });
 
+test('headless Chrome verifies layered step SVG steady-state contrast guard, mutually exclusive tone recomputation, and lossless step/theme restoration', { skip: !CHROME }, async (t) => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-step-dark-guard-'));
+  const chromeProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-chrome-step-dark-guard-'));
+  const topicDir = path.join(tmpHome, 'step-dark-topic');
+  fs.mkdirSync(path.join(topicDir, 'data', 'qa'), { recursive: true });
+  fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({
+    slug: 'step-dark-topic',
+    title: '分步 SVG 暗色对比度与色调重算',
+    scope: '非静默切步稳态透明度评估与互斥步骤色调重算回归测试',
+    learner: '测试学习者',
+    starters: ['暗色下点击下一步后文字与重叠图形可读吗？'],
+  }));
+
+  // 1) Layered step SVG with non-delayed and delayed slide bright nodes + KaTeX formulas
+  const stepBrightNodesSvg =
+    '<svg id="svg-step-bright" viewBox="0 0 720 240">' +
+    '<g data-step="1">' +
+    '<rect x="30" y="50" width="180" height="120" rx="10" style="fill:var(--accent-soft);stroke:var(--accent);stroke-width:2"/>' +
+    '<text id="s1-base" x="120" y="114" text-anchor="middle" font-size="16" style="fill:var(--ink)">第 1 步起点</text>' +
+    '</g>' +
+    '<g id="g-step2-nodelay" data-step="2">' +
+    '<rect id="r-step2-marker" x="260" y="50" width="190" height="120" rx="10" style="fill:var(--marker);stroke:var(--r-causes);stroke-width:2"/>' +
+    '<text id="t-step2-marker" x="355" y="92" text-anchor="middle" font-size="16" font-weight="bold">无延迟亮黄节点</text>' +
+    '<text class="f-step2-marker" x="355" y="136" text-anchor="middle" font-size="17">$V(s) = r + \\gamma$</text>' +
+    '</g>' +
+    '<g id="g-step2-delay" data-step="2" data-anim="slide" data-delay="120ms">' +
+    '<rect id="r-step2-causes" x="490" y="50" width="200" height="120" rx="10" style="fill:var(--r-causes)"/>' +
+    '<text id="t-step2-causes" x="590" y="92" text-anchor="middle" font-size="16" font-weight="bold">延迟滑入亮橙节点</text>' +
+    '<text class="f-step2-causes" x="590" y="136" text-anchor="middle" font-size="17">$\\delta_t = R_t - V$</text>' +
+    '</g>' +
+    '</svg>';
+
+  // 2) Layered step SVG with mutually exclusive step ranges (1-1 bright #FFE07A vs 2 overlapping #1E293B shapes & text)
+  const stepMutuallyExclusiveSvg =
+    '<svg id="svg-step-exclusive" viewBox="0 0 600 220">' +
+    '<g id="g-excl-s1" data-step="1-1">' +
+    '<rect id="r-excl-s1" x="80" y="36" width="440" height="148" rx="12" fill="#FFE07A"/>' +
+    '<text id="t-excl-s1" x="300" y="114" text-anchor="middle" font-size="16" fill="#1E293B">第 1 步亮底高亮块</text>' +
+    '</g>' +
+    '<g id="g-excl-s2" data-step="2">' +
+    '<circle id="c-excl-s2" cx="220" cy="100" r="18" fill="#1E293B"/>' +
+    '<path id="p-excl-s2" d="M 248 100 L 390 100" fill="none" stroke="#1E293B" stroke-width="3"/>' +
+    '<text id="t-excl-s2" x="300" y="150" text-anchor="middle" font-size="16" fill="#1E293B">第 2 步深色图形说明</text>' +
+    '</g>' +
+    '</svg>';
+
+  // 3) Standalone non-step SVG with intentional opacity="0" bright rect (must NOT trigger false guard)
+  const standaloneZeroOpacitySvg =
+    '<svg id="svg-standalone-zero" viewBox="0 0 400 120">' +
+    '<rect x="40" y="24" width="320" height="72" rx="8" opacity="0" style="fill:var(--marker)"/>' +
+    '<text id="t-standalone-zero" x="200" y="66" text-anchor="middle" font-size="16" style="fill:var(--ink)">透明底上正常字</text>' +
+    '</svg>';
+
+  const qa = {
+    id: 'qa-step-dark',
+    at: '2026-12-29T00:00:00Z',
+    q: '暗色主题下分步图切步后文字和重叠深色图形是否保持高对比度？',
+    a: '',
+    blocks: [
+      { t: 'text', md: '验证暗色主题下分步图的稳态透明度对比度守卫、互斥步骤色调重算及切回无损还原。' },
+      {
+        t: 'view',
+        kind: 'steps',
+        title: '分步亮色节点（含延迟滑入）',
+        alt: '两步亮色节点与公式',
+        steps: [{ md: '第 1 步展示起点节点。' }, { md: '第 2 步同时呈现无延迟与延迟滑入的亮色节点。' }],
+        svg: stepBrightNodesSvg,
+      },
+      {
+        t: 'view',
+        kind: 'steps',
+        title: '互斥步骤重叠图形',
+        alt: '第 1 步亮块与第 2 步深色图形互斥重叠',
+        steps: [{ md: '第 1 步展示亮黄底块。' }, { md: '第 2 步隐藏第 1 步并在同位置展示深色图形与文字。' }],
+        svg: stepMutuallyExclusiveSvg,
+      },
+      {
+        t: 'view',
+        kind: 'draw',
+        title: '独立图故意透明矩形语义',
+        alt: '显式 opacity=0 矩形不应误触发文字变色',
+        svg: standaloneZeroOpacitySvg,
+      },
+    ],
+  };
+  fs.writeFileSync(path.join(topicDir, 'data', 'qa', 'qa-step-dark.json'), JSON.stringify(qa, null, 2));
+
+  const port = await getFreePort();
+  const cdpPort = await getFreePort();
+  const base = `http://127.0.0.1:${port}`;
+  const srv = spawn(process.execPath, [path.join(HERE, 'serve.mjs'), 'run'], {
+    env: { ...process.env, VIBE_LEARNING_HOME: tmpHome, VIBE_LEARNING_PORT: String(port) },
+    stdio: 'ignore',
+  });
+  const chrome = spawn(CHROME, [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    `--remote-debugging-port=${cdpPort}`,
+    `--user-data-dir=${chromeProfile}`,
+    '--window-size=1280,900',
+    'about:blank',
+  ], { stdio: 'ignore' });
+
+  let ws = null;
+  t.after(async () => {
+    try { ws?.close(); } catch { /* ignore */ }
+    for (const proc of [chrome, srv]) {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        try { proc.kill('SIGTERM'); } catch { /* ignore */ }
+        await new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+            resolve();
+          }, 2000);
+          proc.once('exit', () => { clearTimeout(timer); resolve(); });
+        });
+      }
+    }
+    try { fs.rmSync(chromeProfile, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 }); } catch { /* ignore */ }
+    try { fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 }); } catch { /* ignore */ }
+  });
+
+  let ready = false;
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(`${base}/__vl`);
+      if (r.ok) { ready = true; break; }
+    } catch { /* retry */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(ready, 'serve.mjs did not become ready');
+
+  const cdp = await connectCdp(chrome, cdpPort);
+  ws = cdp.ws;
+  await cdp.send('Page.enable');
+  // Pre-seed onboarding flags so tour overlay does not interfere with clicks
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `localStorage.setItem('vl-tour-learn', '1'); localStorage.setItem('vl-tour-home', '1');`,
+  });
+
+  // 1. Load page in DARK mode
+  await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  await cdp.send('Page.navigate', { url: `${base}/step-dark-topic/` });
+  for (let i = 0; i < 80; i++) {
+    const done = await cdp.evalJs(`Boolean(
+      document.querySelector('.st.layer .st-pic svg foreignObject.vlm-fo.f-step2-causes .katex') &&
+      document.querySelectorAll('.st.layer').length >= 2 &&
+      document.querySelector('[id$="t-standalone-zero"]')
+    )`);
+    if (done) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+
+  const measureAll = async () => cdp.evalJs(`(() => {
+    const parseRgb = (s) => {
+      const m = /rgba?\\(\\s*([0-9.]+)\\s*,\\s*([0-9.]+)\\s*,\\s*([0-9.]+)/i.exec(s || '');
+      if (m) return { r: +m[1], g: +m[2], b: +m[3] };
+      const h = /^#([0-9a-f]{6})$/i.exec((s || '').trim());
+      return h ? { r: parseInt(h[1].slice(0, 2), 16), g: parseInt(h[1].slice(2, 4), 16), b: parseInt(h[1].slice(4, 6), 16) } : null;
+    };
+    const lum = (c) => {
+      const lin = (v) => { const s = v / 255; return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+      return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+    };
+    const cr = (c1, c2) => {
+      const l1 = lum(c1), l2 = lum(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const sheetBg = parseRgb(getComputedStyle(document.documentElement).getPropertyValue('--sheet'));
+    const sts = [...document.querySelectorAll('.st.layer')];
+    const svgBright = sts[0].querySelector('.st-pic .dw > svg');
+    const svgExcl = sts[1].querySelector('.st-pic .dw > svg');
+    const tStandalone = document.querySelector('[id$="t-standalone-zero"]');
+
+    const rMarker = svgBright.querySelector('[id$="r-step2-marker"]');
+    const tMarker = svgBright.querySelector('[id$="t-step2-marker"]');
+    const fMarkerBox = svgBright.querySelector('foreignObject.vlm-fo.f-step2-marker .vlm-box');
+    const rCauses = svgBright.querySelector('[id$="r-step2-causes"]');
+    const tCauses = svgBright.querySelector('[id$="t-step2-causes"]');
+    const fCausesBox = svgBright.querySelector('foreignObject.vlm-fo.f-step2-causes .vlm-box');
+    const gDelay = svgBright.querySelector('[id$="g-step2-delay"]');
+
+    const markerBg = parseRgb(getComputedStyle(rMarker).fill);
+    const causesBg = parseRgb(getComputedStyle(rCauses).fill);
+
+    const rExclS1 = svgExcl.querySelector('[id$="r-excl-s1"]');
+    const tExclS1 = svgExcl.querySelector('[id$="t-excl-s1"]');
+    const cExclS2 = svgExcl.querySelector('[id$="c-excl-s2"]');
+    const pExclS2 = svgExcl.querySelector('[id$="p-excl-s2"]');
+    const tExclS2 = svgExcl.querySelector('[id$="t-excl-s2"]');
+
+    const exclS1Bg = parseRgb(getComputedStyle(rExclS1).fill);
+
+    return {
+      standaloneGuarded: tStandalone.hasAttribute('data-vl-contrast-guard'),
+      bright: {
+        delayComputedOpacity: parseFloat(getComputedStyle(gDelay).opacity),
+        tMarkerGuard: tMarker.getAttribute('data-vl-contrast-guard'),
+        fMarkerGuard: fMarkerBox.getAttribute('data-vl-contrast-guard'),
+        tCausesGuard: tCauses.getAttribute('data-vl-contrast-guard'),
+        fCausesGuard: fCausesBox.getAttribute('data-vl-contrast-guard'),
+        tMarkerCr: cr(parseRgb(getComputedStyle(tMarker).fill), markerBg),
+        fMarkerCr: cr(parseRgb(getComputedStyle(fMarkerBox).color), markerBg),
+        tCausesCr: cr(parseRgb(getComputedStyle(tCauses).fill), causesBg),
+        fCausesCr: cr(parseRgb(getComputedStyle(fCausesBox).color), causesBg),
+        guardCount: svgBright.querySelectorAll('[data-vl-contrast-guard]').length,
+        origFillCount: svgBright.querySelectorAll('[data-vl-orig-fill]').length,
+        origColorCount: svgBright.querySelectorAll('[data-vl-orig-color]').length,
+      },
+      excl: {
+        vlToned: svgExcl.dataset.vlToned || null,
+        vlToneStep: svgExcl.dataset.vlToneStep ?? null,
+        s1Tone: rExclS1.getAttribute('data-vl-tone'),
+        tS1Cr: cr(parseRgb(getComputedStyle(tExclS1).fill), exclS1Bg),
+        cS2Tone: cExclS2.getAttribute('data-vl-tone'),
+        pS2Tone: pExclS2.getAttribute('data-vl-tone'),
+        tS2Tone: tExclS2.getAttribute('data-vl-tone'),
+        cS2InlineFill: cExclS2.style.fill,
+        pS2InlineStroke: pExclS2.style.stroke,
+        tS2InlineFill: tExclS2.style.fill,
+        cS2AttrFill: cExclS2.getAttribute('fill'),
+        pS2AttrStroke: pExclS2.getAttribute('stroke'),
+        tS2AttrFill: tExclS2.getAttribute('fill'),
+        cS2Cr: cr(parseRgb(getComputedStyle(cExclS2).fill), sheetBg),
+        pS2Cr: cr(parseRgb(getComputedStyle(pExclS2).stroke), sheetBg),
+        tS2Cr: cr(parseRgb(getComputedStyle(tExclS2).fill), sheetBg),
+        toneCount: svgExcl.querySelectorAll('[data-vl-tone]').length,
+        guardCount: svgExcl.querySelectorAll('[data-vl-contrast-guard]').length,
+      },
+    };
+  })()`);
+
+  // Verify initial step 1 state & standalone opacity="0" preservation
+  const initDark = await measureAll();
+  assert.equal(initDark.standaloneGuarded, false, 'Standalone SVG with opacity="0" bright rect must NOT trigger contrast guard');
+  assert.equal(initDark.excl.cS2Tone, null, 'Hidden step 2 circle must NOT be toned on step 1');
+  assert.equal(initDark.excl.pS2Tone, null, 'Hidden step 2 path must NOT be toned on step 1');
+  assert.ok(initDark.excl.tS1Cr >= 4.5, `Step 1 dark text on #FFE07A CR ${initDark.excl.tS1Cr.toFixed(2)} < 4.5`);
+
+  // 2. Click Next on both layered step SVGs (non-silent setStep(st, 1, false)) and measure IMMEDIATELY on first frame!
+  const firstFrame = await cdp.evalJs(`new Promise((resolve) => {
+    const sts = [...document.querySelectorAll('.st.layer')];
+    sts[0].querySelector('[data-stmove="1"]').click();
+    sts[1].querySelector('[data-stmove="1"]').click();
+    requestAnimationFrame(() => {
+      const svgBright = sts[0].querySelector('.st-pic .dw > svg');
+      const gDelay = svgBright.querySelector('[id$="g-step2-delay"]');
+      resolve({
+        delayOpacityAtFirstFrame: parseFloat(getComputedStyle(gDelay).opacity),
+        tMarkerGuard: svgBright.querySelector('[id$="t-step2-marker"]').getAttribute('data-vl-contrast-guard'),
+        fMarkerGuard: svgBright.querySelector('foreignObject.vlm-fo.f-step2-marker .vlm-box').getAttribute('data-vl-contrast-guard'),
+        tCausesGuard: svgBright.querySelector('[id$="t-step2-causes"]').getAttribute('data-vl-contrast-guard'),
+        fCausesGuard: svgBright.querySelector('foreignObject.vlm-fo.f-step2-causes .vlm-box').getAttribute('data-vl-contrast-guard'),
+      });
+    });
+  })`);
+
+  assert.ok(firstFrame.delayOpacityAtFirstFrame < 0.2, `Expected delayed slide node to still be near opacity 0 on first frame, got ${firstFrame.delayOpacityAtFirstFrame}`);
+  assert.equal(firstFrame.tMarkerGuard, 'var(--marker-ink)', 'First frame: no-delay --marker text must be guarded');
+  assert.equal(firstFrame.fMarkerGuard, 'var(--marker-ink)', 'First frame: no-delay --marker KaTeX formula must be guarded');
+  assert.equal(firstFrame.tCausesGuard, 'var(--marker-ink)', 'First frame: delayed slide --r-causes text must be guarded');
+  assert.equal(firstFrame.fCausesGuard, 'var(--marker-ink)', 'First frame: delayed slide --r-causes KaTeX formula must be guarded');
+
+  // 3. Wait for CSS transitions (120ms delay + 380ms duration) to finish and verify steady-state contrast & tones
+  await new Promise((r) => setTimeout(r, 650));
+  const step2Dark = await measureAll();
+  assert.equal(step2Dark.bright.tMarkerGuard, 'var(--marker-ink)');
+  assert.equal(step2Dark.bright.fMarkerGuard, 'var(--marker-ink)');
+  assert.equal(step2Dark.bright.tCausesGuard, 'var(--marker-ink)');
+  assert.equal(step2Dark.bright.fCausesGuard, 'var(--marker-ink)');
+  assert.ok(step2Dark.bright.tMarkerCr >= 4.5, `Step 2 --marker text CR ${step2Dark.bright.tMarkerCr.toFixed(2)} < 4.5`);
+  assert.ok(step2Dark.bright.fMarkerCr >= 4.5, `Step 2 --marker KaTeX CR ${step2Dark.bright.fMarkerCr.toFixed(2)} < 4.5`);
+  assert.ok(step2Dark.bright.tCausesCr >= 4.5, `Step 2 delayed --r-causes text CR ${step2Dark.bright.tCausesCr.toFixed(2)} < 4.5`);
+  assert.ok(step2Dark.bright.fCausesCr >= 4.5, `Step 2 delayed --r-causes KaTeX CR ${step2Dark.bright.fCausesCr.toFixed(2)} < 4.5`);
+
+  // Mutually exclusive step 2 dark shapes & text must be toned and high contrast
+  assert.ok(step2Dark.excl.cS2Tone, 'Step 2 overlapping #1E293B circle must be marked with data-vl-tone');
+  assert.ok(step2Dark.excl.pS2Tone, 'Step 2 overlapping #1E293B path stroke must be marked with data-vl-tone');
+  assert.ok(step2Dark.excl.tS2Tone, 'Step 2 overlapping #1E293B text must be marked with data-vl-tone');
+  assert.ok(step2Dark.excl.cS2Cr >= 3.0, `Step 2 circle CR ${step2Dark.excl.cS2Cr.toFixed(2)} < 3.0`);
+  assert.ok(step2Dark.excl.pS2Cr >= 3.0, `Step 2 path stroke CR ${step2Dark.excl.pS2Cr.toFixed(2)} < 3.0`);
+  assert.ok(step2Dark.excl.tS2Cr >= 4.5, `Step 2 text CR ${step2Dark.excl.tS2Cr.toFixed(2)} < 4.5`);
+
+  // 4. Step back from Step 2 to Step 1 -> verify lossless restoration of step 2 tones
+  await cdp.evalJs(`(() => {
+    const sts = [...document.querySelectorAll('.st.layer')];
+    sts[0].querySelector('[data-stmove="-1"]').click();
+    sts[1].querySelector('[data-stmove="-1"]').click();
+  })()`);
+  await new Promise((r) => setTimeout(r, 150));
+  const backToStep1 = await measureAll();
+  assert.equal(backToStep1.excl.cS2Tone, null, 'Stepping back to step 1 must remove data-vl-tone from step 2 circle');
+  assert.equal(backToStep1.excl.pS2Tone, null, 'Stepping back to step 1 must remove data-vl-tone from step 2 path');
+  assert.equal(backToStep1.excl.tS2Tone, null, 'Stepping back to step 1 must remove data-vl-tone from step 2 text');
+  assert.equal(backToStep1.excl.cS2InlineFill, '', 'Step 2 circle inline fill must be cleanly removed on step 1');
+  assert.equal(backToStep1.excl.pS2InlineStroke, '', 'Step 2 path inline stroke must be cleanly removed on step 1');
+  assert.equal(backToStep1.excl.tS2InlineFill, '', 'Step 2 text inline fill must be cleanly removed on step 1');
+  assert.equal(backToStep1.excl.cS2AttrFill, '#1E293B');
+  assert.equal(backToStep1.excl.pS2AttrStroke, '#1E293B');
+  assert.equal(backToStep1.excl.tS2AttrFill, '#1E293B');
+
+  // 5. Advance back to Step 2, switch Dark -> Light -> Dark and verify complete lossless restoration
+  await cdp.evalJs(`(() => {
+    const sts = [...document.querySelectorAll('.st.layer')];
+    sts[0].querySelector('[data-stmove="1"]').click();
+    sts[1].querySelector('[data-stmove="1"]').click();
+  })()`);
+  await new Promise((r) => setTimeout(r, 150));
+
+  await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+  await new Promise((r) => setTimeout(r, 150));
+  const step2Light = await measureAll();
+  assert.equal(step2Light.bright.guardCount, 0, 'Light switch must remove all contrast guards on step SVG');
+  assert.equal(step2Light.bright.origFillCount, 0);
+  assert.equal(step2Light.bright.origColorCount, 0);
+  assert.equal(step2Light.excl.vlToned, null, 'Light switch must remove data-vl-toned');
+  assert.equal(step2Light.excl.vlToneStep, null, 'Light switch must remove data-vl-tone-step');
+  assert.equal(step2Light.excl.toneCount, 0, 'Light switch must remove all data-vl-tone attributes');
+  assert.equal(step2Light.excl.cS2InlineFill, '');
+  assert.equal(step2Light.excl.pS2InlineStroke, '');
+  assert.equal(step2Light.excl.tS2InlineFill, '');
+
+  await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  await new Promise((r) => setTimeout(r, 150));
+  const step2DarkAgain = await measureAll();
+  assert.equal(step2DarkAgain.bright.tMarkerGuard, 'var(--marker-ink)');
+  assert.equal(step2DarkAgain.bright.fMarkerGuard, 'var(--marker-ink)');
+  assert.equal(step2DarkAgain.bright.tCausesGuard, 'var(--marker-ink)');
+  assert.equal(step2DarkAgain.bright.fCausesGuard, 'var(--marker-ink)');
+  assert.ok(step2DarkAgain.excl.cS2Tone && step2DarkAgain.excl.pS2Tone && step2DarkAgain.excl.tS2Tone);
+  assert.ok(step2DarkAgain.excl.cS2Cr >= 3.0 && step2DarkAgain.excl.pS2Cr >= 3.0 && step2DarkAgain.excl.tS2Cr >= 4.5);
+});
+
 test('SVG contrast gate semantics: unclosed filled <path>, invisible fill="none"/alpha=0 <text>/<tspan>, and fill="currentColor"', () => {
   // 1. Unclosed filled <path> (omitting Z) with hardcoded #ffffff and highlight var(--accent) must match explicit-Z rejection
   const unclosedWhitePath =

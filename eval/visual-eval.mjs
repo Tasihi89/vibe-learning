@@ -112,7 +112,7 @@ export const MEASURE = `(() => {
       if (!vis(dw, f) || dw.clientWidth <= 0) continue;
       dwOverflowPx = Math.max(dwOverflowPx, Math.max(0, Math.round(dw.scrollWidth - dw.clientWidth)));
     }
-    let svgs = 0, primitives = 0, texts = 0, overlaps = 0, outside = 0;
+    let svgs = 0, primitives = 0, texts = 0, overlaps = 0, outside = 0, containerOverflow = 0;
     for (const s of f.querySelectorAll('svg')) {
       if (!vis(s, f)) continue;
       const sr = s.getBoundingClientRect();
@@ -143,12 +143,74 @@ export const MEASURE = `(() => {
           if (w > 0 && h > 0 && w * h > 0.2 * Math.min(A.width * A.height, B.width * B.height)) overlaps++;
         }
       }
+      // 检测容器 <rect> 内的文本水平右溢（使用 getBBox() 映射到 SVG 根坐标系）
+      let invSvgCTM = null;
+      try { const c = s.getCTM && s.getCTM(); if (c) invSvgCTM = c.inverse(); } catch { invSvgCTM = null; }
+      const mapBox = (el, bb) => {
+        if (!bb) return null;
+        if (!invSvgCTM || typeof el.getCTM !== 'function') {
+          return { left: bb.x, top: bb.y, right: bb.x + bb.width, bottom: bb.y + bb.height, width: bb.width, height: bb.height, rel: null };
+        }
+        try {
+          const ec = el.getCTM();
+          if (!ec) return { left: bb.x, top: bb.y, right: bb.x + bb.width, bottom: bb.y + bb.height, width: bb.width, height: bb.height, rel: null };
+          const rel = invSvgCTM.multiply(ec);
+          const pts = [[bb.x, bb.y], [bb.x + bb.width, bb.y], [bb.x, bb.y + bb.height], [bb.x + bb.width, bb.y + bb.height]];
+          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+          for (const [px, py] of pts) {
+            const gx = rel.a * px + rel.c * py + rel.e, gy = rel.b * px + rel.d * py + rel.f;
+            if (gx < minX) minX = gx; if (gy < minY) minY = gy; if (gx > maxX) maxX = gx; if (gy > maxY) maxY = gy;
+          }
+          return Number.isFinite(minX) ? { left: minX, top: minY, right: maxX, bottom: maxY, width: maxX - minX, height: maxY - minY, rel } : null;
+        } catch {
+          return { left: bb.x, top: bb.y, right: bb.x + bb.width, bottom: bb.y + bb.height, width: bb.width, height: bb.height, rel: null };
+        }
+      };
+      const rectBoxes = [];
+      for (const rc of s.querySelectorAll('rect')) {
+        if (rc.closest('defs, clipPath, mask, pattern, marker, symbol, .st-off')) continue;
+        if (!vis(rc, s)) continue;
+        let bb = null;
+        try { bb = rc.getBBox(); } catch { bb = null; }
+        if (!bb || bb.width <= 0 || bb.height <= 0) continue;
+        const mb = mapBox(rc, bb);
+        if (mb && mb.width >= 30 && mb.height >= 16) rectBoxes.push({ el: rc, box: mb, area: mb.width * mb.height });
+      }
+      if (rectBoxes.length) {
+        for (const t of s.querySelectorAll('text')) {
+          if (t.closest('defs, clipPath, mask, pattern, marker, symbol, .st-off')) continue;
+          if (!(t.textContent || '').trim() || !vis(t, s)) continue;
+          let bb = null;
+          try { bb = t.getBBox(); } catch { bb = null; }
+          if (!bb || bb.width <= 0 || bb.height <= 0) continue;
+          const tb = mapBox(t, bb);
+          if (!tb) continue;
+          const rawX = parseFloat(t.getAttribute('x'));
+          const rawY = parseFloat(t.getAttribute('y'));
+          let ax, ay;
+          if (Number.isFinite(rawX) && Number.isFinite(rawY)) {
+            ax = tb.rel ? (tb.rel.a * rawX + tb.rel.c * rawY + tb.rel.e) : rawX;
+            ay = tb.rel ? (tb.rel.b * rawX + tb.rel.d * rawY + tb.rel.f) : rawY;
+          } else {
+            const anc = (getComputedStyle(t).textAnchor || 'start').toLowerCase();
+            ax = anc === 'middle' ? (tb.left + tb.width / 2) : (anc === 'end' ? tb.right : tb.left);
+            ay = tb.top + tb.height / 2;
+          }
+          let best = null, bestArea = Infinity;
+          for (const rb of rectBoxes) {
+            if ((rb.el.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) continue;
+            if (ax < rb.box.left || ax > rb.box.right || ay < rb.box.top - 4 || ay > rb.box.bottom + 4) continue;
+            if (rb.area < bestArea) { bestArea = rb.area; best = rb.box; }
+          }
+          if (best && tb.right > best.right + 4) containerOverflow++;
+        }
+      }
     }
     const tooWide = r.width > mw + 2 || (innerWidth >= 900 && dwOverflowPx > 2);
     return {
       i, kind, width: Math.round(r.width), height: Math.round(r.height), dwOverflowPx, tooWide,
       svgs, primitives, fallbackHints, mathFallbacks, katexErrors, leakedMathTokens,
-      hasDomContent, texts, overlaps, outside,
+      hasDomContent, texts, overlaps, outside, containerOverflow,
     };
   });
   const mathFallbacks = main ? [...main.querySelectorAll('.math-fallback')].filter((h) => vis(h, main.parentElement)).length : 0;
@@ -775,7 +837,7 @@ export function score(r) {
   }
   if (r.views > 0 && healthyFigs > 0) {
     s += Math.max(0, 15 - 3 * (r.layout?.overlaps || 0));
-    s += Math.max(0, 10 - 2 * ((r.layout?.outside || 0) + (r.layout?.tooWide || 0) + fallbackHints + unhealthyFigs));
+    s += Math.max(0, 10 - 2 * ((r.layout?.outside || 0) + (r.layout?.tooWide || 0) + (r.layout?.containerOverflow || 0) + fallbackHints + unhealthyFigs));
   }
   if (r.anim?.any) s += 10;
   if (r.check && !r.check.failed && (r.check.newIssues?.length || 0) === 0) s += 5;
@@ -829,6 +891,7 @@ export function checkDryRunGate(results, baseline) {
     if ((r.layout?.overlaps || 0) > 0) reasons.push(`字重叠(${r.layout.overlaps})`);
     if ((r.layout?.outside || 0) > 0) reasons.push(`字出界(${r.layout.outside})`);
     if ((r.layout?.tooWide || 0) > 0) reasons.push(`图超宽(${r.layout.tooWide})`);
+    if ((r.layout?.containerOverflow || 0) > 0) reasons.push(`容器右溢(${r.layout.containerOverflow})`);
     if ((r.pageErrors?.length || 0) > 0) reasons.push(`页面报错(${r.pageErrors.length})`);
     if (!r.check || r.check.failed) reasons.push(`check.mjs 失败(${r.check?.error || '未运行'})`);
     else if ((r.check.newIssues?.length || 0) > 0) reasons.push(`check.mjs 新增问题(${r.check.newIssues.length})`);
@@ -876,6 +939,7 @@ export function summaryMd(res) {
     if (katexErrors) anomalies.push(`KaTeX错 ${katexErrors}`);
     if (leakedMathTokens) anomalies.push(`占位符 ${leakedMathTokens}`);
     if (darkContrastViolations) anomalies.push(`暗色对比度 ${darkContrastViolations}`);
+    if (r.layout?.containerOverflow) anomalies.push(`容器右溢 ${r.layout.containerOverflow}`);
     const svgPart = (r.svg?.count || renderedSvgs)
       ? `SVG ${renderedSvgs}/${r.svg?.count ?? 0} · ${primitives} 图元`
       : '纯HTML';
@@ -913,6 +977,7 @@ export function summaryMd(res) {
     if (leakedMathTokens > 0) notes.push(`- \`${r.id}\` 未替换公式占位符：${leakedMathTokens} 处`);
     if (r.dark?.failed) notes.push(`- \`${r.id}\` 暗色模式检查失败：${esc(r.dark.error || 'unknown')}`);
     if (darkContrastViolations > 0) notes.push(`- \`${r.id}\` 暗色对比度不足：${darkContrastViolations} 处`);
+    if ((r.layout?.containerOverflow || 0) > 0) notes.push(`- \`${r.id}\` 容器右溢：${r.layout.containerOverflow} 处`);
     for (const issue of (r.dark?.issues || []).slice(0, 5)) {
       notes.push(`- \`${r.id}\` 暗色对比度（${esc(issue.kind)}）：「${esc(issue.text)}」对比度 ${issue.ratio}:1 < ${issue.required}:1（${esc(issue.fg)} on ${esc(issue.bg)}）`);
     }
@@ -1103,6 +1168,7 @@ async function main() {
         overlaps: 0,
         outside: 0,
         tooWide: 0,
+        containerOverflow: 0,
         renderedSvgs: 0,
         primitives: 0,
         fallbackHints: 0,
@@ -1186,6 +1252,7 @@ async function main() {
         overlaps: m.figs.reduce((a, f) => a + f.overlaps, 0),
         outside: m.figs.reduce((a, f) => a + f.outside, 0),
         tooWide: m.figs.filter((f) => f.tooWide).length,
+        containerOverflow: m.figs.reduce((a, f) => a + (f.containerOverflow || 0), 0),
         renderedSvgs,
         primitives,
         fallbackHints,
