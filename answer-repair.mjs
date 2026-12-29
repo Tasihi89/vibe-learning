@@ -138,6 +138,7 @@ const RULES_VIEW_COMMON = [
   '- svg 是完整的 `<svg viewBox=\'0 0 宽 高\'>…</svg>`（写 viewBox，不写 width/height），体积小于 30KB，所有标签严格闭合。',
   '- 不用 `<style>`、`<script>`、`<image>`、`<foreignObject>`、`<a>`、外部链接和 onclick 之类的事件属性；带文字图形必须用语义色变量写在 style 里，严禁硬编码色值（hex/rgb/rgba）、color-mix(...) 或渐变（url(#...)）填充；推荐底色为 var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，fill:var(--marker) 必须配 fill:var(--marker-ink)，fill:var(--accent) 必须配 fill:var(--accent-ink)；--r-causes/--ok/--r-contrast/--err 仅限描边、箭头或文字本身，不可作实心文字框底色。',
   `- 用位置、包含、箭头和颜色表达结构：移除平铺的纯文字矩形卡片框，补充关系连线（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的嵌套包含结构；每个标签 \`<text>\` 不超过 ${MAX_LABEL_UNITS} 字（汉字逐字计、英文按词计），整图标签合计不超过 ${MAX_LABEL_TOTAL_UNITS} 字，不写成文字幻灯片。`,
+  '- 文本对齐与换行：位于 `<rect>` 等容器中心放置的标签必须显式写 `text-anchor="middle"`（SVG 默认 `start`，漏写会明显偏右甚至溢出容器）；多行使用 `<tspan dy="...">` 换行时必须显式写 `x` 与父 `<text>` 或首行对齐，严禁省略 `x`。',
 ];
 const RULES_VIEW_STEPS = [
   `- steps 图的话：写在 steps[].md，或按「话写在图里」每页一句短话包在 \`<g data-say>\` 里（每页不超过 ${MAX_SAY_UNITS_PER_STEP} 字），不堆段落。`,
@@ -166,6 +167,9 @@ function formatRepairContext(context) {
   }
   if (context.retell) {
     parts.push('【复述检验场景】\n学习者正在用自己的话复述模型。配图须遵循双图模型对比规范：第一张画他讲的模型（讲错处用红色 var(--r-contrast) 标出，漏掉处画虚线空框），第二张在他那张基础上改出正确模型（改动处用黄色 var(--marker) 或主色 var(--accent) 点出）；若全讲对则只画一张。');
+  }
+  if (context.detailMode === true && context.card !== true && !context.retell) {
+    parts.push('【深度细说模式（图简文详）】\n学习者明确要求细说或展开案例。必须保持 SVG 图内标签与 `<g data-say>` 简短清晰，将原本超长的详细讲解与案例步骤迁移到 `steps[].md`（图外 `.st-frame`），禁止直接删减或丢弃关键案例细节。');
   }
   if (str(context.brief)) {
     parts.push('【主题底稿（画面约定与背景）】\n' + clip(context.brief, BRIEF_CHARS));
@@ -201,6 +205,7 @@ function validateNonViewBlock(cand, where) {
 // 修一块（坏图，或解析不了 / 没写完的一块）的提示词：只给这一块的原文、具体的错、问题和前后的话
 export function buildBlockRepairPrompt({ question = '', before = '', after = '', blockRaw = '', errors = [], kind = 'view', attempt = 1, ordinal = 1, context = null } = {}) {
   const isCard = !!(context && context.card === true);
+  const isDetail = !!(context && context.detailMode === true && !isCard && !context.retell);
   const ctxBlock = formatRepairContext(context);
   const what = kind === 'view' ? '第 ' + ordinal + ' 张图' : '第 ' + ordinal + ' 块';
   return (
@@ -216,6 +221,9 @@ export function buildBlockRepairPrompt({ question = '', before = '', after = '',
     (kind === 'view'
       ? '- 还是 {"t":"view",…} 块，保持原来的 kind、title 和画面意思（图讲的东西不变），只改出问题的地方。\n'
       : '- 原来是什么块就还是什么块（text 还是 text，fold 还是 fold，view 还是 view），内容意思不变，只把 JSON 与 LaTeX 数学公式写对、写完整。\n') +
+    (isDetail && kind === 'view'
+      ? `- 深度细说修复原则：若因图内标签或 \`data-say\` 旁白超长未通过校验，请精简图内标签与 \`<g data-say>\`（每页 ≤${MAX_SAY_UNITS_PER_STEP} 字），并将详细讲解移至 \`steps[].md\`、保留案例细节，禁止直接删除关键步骤。\n`
+      : '') +
     viewRules(isCard) + '\n'
   );
 }

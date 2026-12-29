@@ -118,7 +118,7 @@ test('blockHTML & qaHTML LRU caches hit on repeated renders, ignore transient st
   // 1st render: cache miss
   const h1 = api.qaHTML(qa);
   assert.equal(mdCalls, 2); // text + fold
-  assert.equal(mathTextCalls, 1); // fold summary
+  assert.equal(mathTextCalls, 2); // fold summary + qa.q
   assert.equal(sanitizeCalls, 1); // draw view
   assert.equal(stripReports, 1); // reported once
 

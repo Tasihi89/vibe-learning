@@ -522,7 +522,16 @@ export function createAccess({ root, port, here, json, agentKind }) {
     return null;
   }
   const isHttps = (req) => (PUBLIC_HOST && req.headers.host === PUBLIC_HOST) || req.headers['x-forwarded-proto'] === 'https';
-  const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !n.startsWith('//') && !n.startsWith('/\\') && !n.startsWith('/_login') ? n : '/');
+  function safeNext(n) {
+    if (typeof n !== 'string' || !n.startsWith('/') || n.startsWith('//') || /[\x00-\x1f\x7f\\]/.test(n)) return '/';
+    try {
+      const parsed = new URL(n, 'http://vl.invalid');
+      if (parsed.origin !== 'http://vl.invalid' || !parsed.pathname.startsWith('/') || parsed.pathname.startsWith('//') || parsed.pathname.startsWith('/_login')) return '/';
+      return parsed.pathname + parsed.search + parsed.hash;
+    } catch {
+      return '/';
+    }
+  }
 
   // ---------- 给 Claude、Antigravity、Gemini 读的口子 /mcp ----------
   // 只在设了密码时开。规矩照 https://claude.com/docs/connectors/building/authentication ：没带通行证回 401，
