@@ -537,6 +537,8 @@ export function parseAnswerObjects(text) {
   return { ok: true, objs, error: null, errors: [] };
 }
 
+const SVG_UNESCAPED_LT_MSG = 'SVG 文本包含未转义的小于号 <，会被 DOMPurify 截断，请改写为 &lt;';
+
 // 解析 SVG 标签流（跳过注释、CDATA、处理指令，尊重引号内属性）
 function tokenizeSvg(svg) {
   const tokens = [];
@@ -569,19 +571,37 @@ function tokenizeSvg(svg) {
       i = end + 1;
       continue;
     }
-    // 查找标签结束的 '>'，忽略引号内部的 '>'
+    // 仅当 '<' 紧跟合法标签名首字符（[A-Za-z_]）或闭合前缀 '/' 时才进入标签扫描；
+    // 其余情况（空白、数字、运算符或行尾）按文本未转义小于号隔离，不吞掉后续闭合标签。
+    const nextCh = svg[lt + 1] || '';
+    if (!nextCh || !/[A-Za-z_/]/.test(nextCh)) {
+      tokens.push({ type: 'unescaped_lt', pos: lt, message: SVG_UNESCAPED_LT_MSG });
+      i = lt + 1;
+      continue;
+    }
+    // 查找标签结束的 '>'，忽略引号内部的 '>'；若引号外先遇到嵌套 '<'（如 $a<b$</text>），
+    // 判定前一个 '<' 为未转义小于号并回退指针到下一个 '<'。
     let j = lt + 1;
     let quote = '';
+    let nestedLt = false;
     while (j < len) {
       const ch = svg[j];
       if (quote) {
         if (ch === quote) quote = '';
       } else if (ch === '"' || ch === "'") {
         quote = ch;
+      } else if (ch === '<') {
+        nestedLt = true;
+        break;
       } else if (ch === '>') {
         break;
       }
       j++;
+    }
+    if (nestedLt) {
+      tokens.push({ type: 'unescaped_lt', pos: lt, message: SVG_UNESCAPED_LT_MSG });
+      i = j;
+      continue;
     }
     if (j >= len) {
       tokens.push({ type: 'error', message: 'SVG 存在未闭合的标签尖括号' });
@@ -597,7 +617,7 @@ function tokenizeSvg(svg) {
     } else {
       const selfClose = raw.endsWith('/');
       const body = selfClose ? raw.slice(0, -1).trim() : raw;
-      const m = /^([A-Za-z_][\w:.-]*)([\s\S]*)$/.exec(body);
+      const m = /^([A-Za-z_][\w:.-]*)(\s[\s\S]*)?$/.exec(body);
       if (!m) { tokens.push({ type: 'error', message: `SVG 开始标签格式错误：<${raw.slice(0, 40)}>` }); continue; }
       tokens.push({
         type: selfClose ? 'self' : 'open',
@@ -2245,6 +2265,7 @@ export function validateSvgMarkup(svg, opts = {}) {
     minStructuralTextCount = MIN_STRUCTURAL_TEXT_COUNT,
     highDensityTextWords = HIGH_DENSITY_TEXT_WORDS,
     checkDensity = true,
+    _suppressUnescapedLt = false,
   } = opts;
   const prefix = where ? `${where}：` : '';
   const errors = [];
@@ -2312,6 +2333,7 @@ export function validateSvgMarkup(svg, opts = {}) {
   let jsUriFound = false;
   let externalRefFound = false;
   let smilCount = 0;
+  let unescapedLtCount = 0;
   let paintOrder = 0;
   const rects = [];
   const solidShapes = [];
@@ -2349,6 +2371,10 @@ export function validateSvgMarkup(svg, opts = {}) {
   };
 
   for (const tok of tokens) {
+    if (tok.type === 'unescaped_lt') {
+      unescapedLtCount++;
+      continue;
+    }
     if (tok.type === 'error') {
       gates.svg_balanced_tags = false;
       errors.push(`${prefix}${tok.message}`);
@@ -2726,6 +2752,10 @@ export function validateSvgMarkup(svg, opts = {}) {
   if (stack.length) {
     gates.svg_balanced_tags = false;
     errors.push(`${prefix}SVG 存在未闭合标签：<${stack.map((f) => f.lower).join('>, <')}>`);
+  }
+  if (unescapedLtCount > 0 && !_suppressUnescapedLt) {
+    gates.svg_balanced_tags = false;
+    errors.push(`${prefix}${SVG_UNESCAPED_LT_MSG}`);
   }
   if (smilCount > SVG_POLICY.maxSmilNodes) {
     smilViolations.push(`SMIL 动画节点数量过多（${smilCount} 个，上限 ${SVG_POLICY.maxSmilNodes} 个）`);
@@ -3322,8 +3352,16 @@ export function validateViewBlock(b, opts = {}) {
     gates.view_schema = false;
     return { ok: false, errors: [`${where}的 kind「${b.kind}」不合法，只能是 ${VIEW_KINDS.join(' / ')}`], warnings, gates };
   }
+  const mr = validateBlockMath(b, { where });
+  const hasSvgMathUnescapedLt = (targetPrefix) => mr.errors.some(
+    (e) => e.startsWith(targetPrefix) && e.includes('SVG 数学公式') && e.includes('未转义的小于号 <'),
+  );
   if (b.kind === 'draw') {
-    mergeSvg(validateSvgMarkup(b.svg, { ...opts, where: `${where}(draw)` }));
+    mergeSvg(validateSvgMarkup(b.svg, {
+      ...opts,
+      where: `${where}(draw)`,
+      _suppressUnescapedLt: hasSvgMathUnescapedLt(`${where}(draw)：`),
+    }));
   } else if (b.kind === 'steps') {
     if (card === true) {
       gates.view_schema = false;
@@ -3335,10 +3373,19 @@ export function validateViewBlock(b, opts = {}) {
         gates.svg_step_parity = false;
         errors.push(`${where}(steps)：steps 至少需要 2 步`);
       } else if (typeof b.svg === 'string') {
-        mergeSvg(validateSvgMarkup(b.svg, { ...opts, where: `${where}(steps)`, steps }));
+        mergeSvg(validateSvgMarkup(b.svg, {
+          ...opts,
+          where: `${where}(steps)`,
+          steps,
+          _suppressUnescapedLt: hasSvgMathUnescapedLt(`${where}(steps)：`),
+        }));
       } else {
         steps.forEach((s, i) => {
-          mergeSvg(validateSvgMarkup(s?.svg, { ...opts, where: `${where}(steps 第 ${i + 1} 步)` }));
+          mergeSvg(validateSvgMarkup(s?.svg, {
+            ...opts,
+            where: `${where}(steps 第 ${i + 1} 步)`,
+            _suppressUnescapedLt: hasSvgMathUnescapedLt(`${where}(steps[${i}].svg)：`),
+          }));
         });
       }
     }
@@ -3351,7 +3398,6 @@ export function validateViewBlock(b, opts = {}) {
     }
   }
 
-  const mr = validateBlockMath(b, { where });
   if (!mr.ok) {
     gates.math_syntax = false;
     errors.push(...mr.errors);
