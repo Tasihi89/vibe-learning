@@ -119,6 +119,55 @@ test('设了密码：没登录，每个页面和接口都进不去；登录以�
   assert.equal((await login(PASSWORD)).code, 429, '连着试错要拦一阵');
 });
 
+test('登录跳转 next 只放行严格同源站内路径，拒绝控制字符、反斜杠和循环跳转', async (t) => {
+  const s = await start(t, { VIBE_LEARNING_PASSWORD_HASH: HASH });
+  const badNexts = [
+    '/\t/example.com',
+    '/\n/example.com',
+    '/\r/example.com',
+    '/\t\\example.com',
+    '/\x00/example.com',
+    '//evil.example',
+    '/\\evil.example',
+    '/a/..//evil.example',
+    '/_login?x=1',
+    '/_login/',
+    '/\t/_login',
+    '/a/../_login',
+  ];
+  for (const next of badNexts) {
+    const getRes = await s.send('GET', '/_login?next=' + encodeURIComponent(next));
+    assert.equal(getRes.code, 200, `GET /_login next=${JSON.stringify(next)}`);
+    assert.match(getRes.body, /<input type="hidden" name="next" value="\/">/, `GET /_login 隐藏域回退为 /: ${JSON.stringify(next)}`);
+
+    const formBody = 'password=' + encodeURIComponent(PASSWORD) + '&next=' + encodeURIComponent(next);
+    const formRes = await s.send('POST', '/_login', { Origin: s.origin, 'Content-Type': FORM }, formBody);
+    assert.equal(formRes.code, 303, `POST /_login (form) next=${JSON.stringify(next)}`);
+    assert.equal(formRes.headers.location, '/', `POST /_login (form) 回退为 /: ${JSON.stringify(next)}`);
+    assert.equal(new URL(formRes.headers.location, s.origin).origin, s.origin);
+
+    const jsonRes = await s.send('POST', '/_login', s.json, JSON.stringify({ password: PASSWORD, next }));
+    assert.equal(jsonRes.code, 303, `POST /_login (json) next=${JSON.stringify(next)}`);
+    assert.equal(jsonRes.headers.location, '/', `POST /_login (json) 回退为 /: ${JSON.stringify(next)}`);
+    assert.equal(new URL(jsonRes.headers.location, s.origin).origin, s.origin);
+  }
+
+  for (const okNext of ['/t1/?tab=qa#s1', '/t1/']) {
+    const getRes = await s.send('GET', '/_login?next=' + encodeURIComponent(okNext));
+    assert.equal(getRes.code, 200, `GET /_login valid next=${okNext}`);
+    assert.ok(getRes.body.includes(`<input type="hidden" name="next" value="${okNext}">`), `GET /_login 保留合法 next: ${okNext}`);
+
+    const formBody = 'password=' + encodeURIComponent(PASSWORD) + '&next=' + encodeURIComponent(okNext);
+    const formRes = await s.send('POST', '/_login', { Origin: s.origin, 'Content-Type': FORM }, formBody);
+    assert.equal(formRes.code, 303);
+    assert.equal(formRes.headers.location, okNext, `POST /_login (form) 保留合法 next: ${okNext}`);
+
+    const jsonRes = await s.send('POST', '/_login', s.json, JSON.stringify({ password: PASSWORD, next: okNext }));
+    assert.equal(jsonRes.code, 303);
+    assert.equal(jsonRes.headers.location, okNext, `POST /_login (json) 保留合法 next: ${okNext}`);
+  }
+});
+
 test('没设密码：别的域名、别的网站、没口令的插件请求都进不去', async (t) => {
   const s = await start(t);
   for (const [method, url] of [...routes(), ['GET', '/__vl'], ['GET', '/__app/next']]) {

@@ -317,4 +317,103 @@ main[tabindex="-1"]:focus {
   outline-offset: 2px;
 }
 
+/* ---------- WCAG 2.2 SC 1.1.1 / SC 1.3.1 / SC 2.4.4 / SC 4.1.2 KaTeX MathML 语义层选区隔离 ---------- */
+/* 保留屏幕阅读器可访问的 .katex-mathml 语义树，同时阻止浏览器划词选择与复制混入隐藏 MathML 文本 */
+.katex .katex-mathml {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* ---------- WCAG 2.2 SC 2.2.2 / SC 2.5.8 / SC 1.4.11 含持续 SMIL 动效图示的局部暂停/播放按钮 ---------- */
+.vl-fig-motion-host {
+  position: relative;
+}
+.vl-fig-motion-btn {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border: 1px solid var(--rule-ui, #7C8796);
+  border-radius: 50%;
+  background: var(--sheet, #FFFFFF);
+  color: var(--ink, #16202B);
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: color .12s, border-color .12s, background-color .12s, transform .15s;
+}
+.vl-fig-motion-btn svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+}
+.vl-fig-motion-btn .vl-ico-play {
+  display: none;
+}
+.vl-fig-motion-btn[aria-pressed="true"] .vl-ico-pause {
+  display: none;
+}
+.vl-fig-motion-btn[aria-pressed="true"] .vl-ico-play {
+  display: block;
+}
+.vl-fig-motion-btn:hover {
+  color: var(--accent, #2E44C6);
+  border-color: var(--border-interactive-hover, var(--accent, #2E44C6));
+}
+.vl-fig-motion-btn[aria-pressed="true"] {
+  color: var(--accent, #2E44C6);
+  border-color: var(--accent, #2E44C6);
+  background: var(--accent-soft, var(--sheet, #FFFFFF));
+}
+.vl-fig-motion-btn:focus-visible {
+  outline: 2px solid var(--accent, #2E44C6);
+  outline-offset: 2px;
+}
+
+/* 学习页标题预留空间及与收藏按钮 .keep 的非重叠间距 */
+.view-fig.vl-fig-motion-host > .vt {
+  padding-right: 34px;
+}
+.view-fig.vl-fig-motion-host.vl-fig-no-title > .vl-fig-motion-btn {
+  top: 6px;
+  right: 6px;
+}
+.view-fig.keepable.vl-fig-motion-host > .vl-fig-motion-btn {
+  top: -2px;
+  right: 34px;
+}
+.view-fig.keepable.vl-fig-motion-host > .vt {
+  padding-right: 68px;
+}
+.card:not(.on) .view-fig.vl-fig-motion-host > .vl-fig-motion-btn {
+  top: 2px;
+  right: 2px;
+}
+.card:not(.on) .view-fig.keepable.vl-fig-motion-host > .vl-fig-motion-btn {
+  right: 34px;
+}
+
+/* 首页思维模型卡片：按钮作为 .model 的兄弟元素定位在右上角 */
+.mw.vl-fig-motion-host > .vl-fig-motion-btn {
+  top: 10px;
+  right: 10px;
+}
+.mw.vl-fig-motion-host:hover > .vl-fig-motion-btn {
+  transform: translateY(-1px);
+}
+
+/* 局部暂停降级类：不支持 SMIL API 时同步停掉该图内脉冲动效 */
+.dw.vl-fig-paused .st-pulse-on,
+.dw.vl-fig-paused [data-anim="pulse"],
+.dw.vl-fig-paused [data-motion="pulse"] {
+  animation: none !important;
+}
+
 
