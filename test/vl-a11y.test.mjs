@@ -24,6 +24,28 @@ const SMIL_SVG =
   '<text x="300" y="128" text-anchor="middle" font-size="14" style="fill:var(--ink-2)">连续流动示意</text>' +
   '</svg>';
 
+const SHORT_SMIL_SVG =
+  '<svg viewBox="0 0 400 100">' +
+  '<rect x="10" y="10" width="380" height="80" rx="8" style="fill:var(--paper);stroke:var(--rule)"/>' +
+  '<circle cx="50" cy="50" r="8" style="fill:var(--accent)">' +
+  '<animate attributeName="cx" from="50" to="350" dur="1.5s" repeatCount="2"/>' +
+  '</circle>' +
+  '</svg>';
+
+const STATIC_SVG =
+  '<svg viewBox="0 0 400 100">' +
+  '<rect x="10" y="10" width="380" height="80" rx="8" style="fill:var(--paper);stroke:var(--rule)"/>' +
+  '<text x="200" y="55" text-anchor="middle" font-size="14" style="fill:var(--ink)">纯静态示意</text>' +
+  '</svg>';
+
+const LONG_FINITE_SMIL_SVG =
+  '<svg viewBox="0 0 400 100">' +
+  '<rect x="10" y="10" width="380" height="80" rx="8" style="fill:var(--paper);stroke:var(--rule)"/>' +
+  '<circle cx="50" cy="50" r="8" style="fill:var(--accent)">' +
+  '<animate attributeName="cx" from="50" to="350" dur="2s" repeatCount="3"/>' +
+  '</circle>' +
+  '</svg>';
+
 const STEPPER_PULSE_SVG =
   '<svg viewBox="0 0 420 120">' +
   '<rect x="20" y="20" width="160" height="80" rx="8" style="fill:var(--paper);stroke:var(--rule)"/>' +
@@ -246,6 +268,7 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + l
     id: 'qa2',
     at: '2026-12-22T00:01:00Z',
     thread: 'r:qa1',
+    retell: { qa: 'qa1' },
     q: '用自己的话复述',
     blocks: [
       { t: 'text', md: '复述内容。' },
@@ -283,6 +306,19 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + l
       { t: 'view', kind: 'steps', title: '纯分步图', alt: '两步', steps: [{ md: '第一步' }, { md: '第二步' }], svg: '<svg viewBox="0 0 300 80"><rect x="10" y="10" width="100" height="40"/><g data-step="2"><rect x="150" y="10" width="100" height="40"/></g></svg>' },
     ],
   }));
+  fs.writeFileSync(path.join(topicDir, 'data', 'qa', 'qa6.json'), JSON.stringify({
+    id: 'qa6',
+    at: '2026-12-22T00:05:00Z',
+    thread: 't-smil-matrix',
+    anchor: { qa: 'qa1', start: 12, end: 16, text: '注偏移量' },
+    q: '不同动效时长对比页',
+    blocks: [
+      { t: 'view', kind: 'draw', title: '连续流动图', alt: '连续流动示意', svg: SMIL_SVG },
+      { t: 'view', kind: 'draw', title: '短动效图', alt: '三秒一次性动效', svg: SHORT_SMIL_SVG },
+      { t: 'view', kind: 'draw', title: '纯静态图', alt: '纯静态示意', svg: STATIC_SVG },
+      { t: 'view', kind: 'draw', title: '长周期有限动效图', alt: '六秒有限循环动效', svg: LONG_FINITE_SMIL_SVG },
+    ],
+  }));
 
   const port = 4250 + Math.floor(Math.random() * 400);
   const server = spawn(process.execPath, [path.join(HERE, 'serve.mjs'), 'run'], {
@@ -310,27 +346,257 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + l
     await cdp.navigate(`http://127.0.0.1:${port}/`);
     await cdp.evalJs('localStorage.setItem("vl-tour-home","1"); localStorage.setItem("vl-tour-learn","1"); localStorage.setItem("vl-motion-paused","1");');
 
-    // 1. 以前点过「暂停动画」留下的记录不再生效，动画照常播，记录清掉
+    // 1. 以前点过「暂停动画」留下的记录不再生效，动画照常播，记录清掉；按需注入局部暂停/播放按钮
     await cdp.navigate(`http://127.0.0.1:${port}/${slug}/`);
-    const learnInit = await cdp.evalJs(`(() => ({
-      paused: document.querySelector('.dw svg').animationsPaused(),
-      pulseOn: document.querySelector('[data-anim="pulse"]').classList.contains('st-pulse-on'),
-      stored: localStorage.getItem('vl-motion-paused'),
-      button: Boolean(document.getElementById('btn-motion')),
-    }))()`);
-    assert.deepEqual(learnInit, { paused: false, pulseOn: true, stored: null, button: false });
+    const learnInit = await cdp.evalJs(`(() => {
+      const figs = [...document.querySelectorAll('#qa-qa1 .view-fig')];
+      const byTitle = Object.fromEntries(figs.map((f) => [
+        (f.querySelector('.vt')?.textContent || '').trim(),
+        f.querySelectorAll('.vl-fig-motion-btn').length,
+      ]));
+      const btn = document.querySelector('#qa-qa1 .vl-fig-motion-btn');
+      return {
+        paused: document.querySelector('.dw svg').animationsPaused(),
+        pulseOn: document.querySelector('[data-anim="pulse"]').classList.contains('st-pulse-on'),
+        stored: localStorage.getItem('vl-motion-paused'),
+        button: Boolean(document.getElementById('btn-motion')),
+        byTitle,
+        btnText: btn ? btn.textContent : null,
+        btnPressed: btn ? btn.getAttribute('aria-pressed') : null,
+        btnLabel: btn ? btn.getAttribute('aria-label') : null,
+        btnTip: btn ? btn.getAttribute('data-tip') : null,
+      };
+    })()`);
+    assert.deepEqual(learnInit, {
+      paused: false,
+      pulseOn: true,
+      stored: null,
+      button: false,
+      byTitle: {
+        '连续流动图': 1,
+        '分步脉动图': 0,
+      },
+      btnText: '',
+      btnPressed: 'false',
+      btnLabel: '暂停「连续流动图」动画',
+      btnTip: '暂停动画',
+    });
 
-    // 2. Navigate to home page: SMIL model plays
+    // 1b. Per-figure click pause (preserves currentTime per G4) & resume, plus Escape shortcut
+    await new Promise((r) => setTimeout(r, 120));
+    const afterClickPause = await cdp.evalJs(`(() => {
+      const fig = [...document.querySelectorAll('#qa-qa1 .view-fig')].find((f) => f.querySelector('.vt')?.textContent.trim() === '连续流动图');
+      const svg = fig.querySelector('.dw > svg');
+      const btn = fig.querySelector('.vl-fig-motion-btn');
+      const dw = fig.querySelector('.dw');
+      btn.click();
+      return {
+        paused: svg.animationsPaused(),
+        timeAfterPause: typeof svg.getCurrentTime === 'function' ? svg.getCurrentTime() : 1,
+        pressed: btn.getAttribute('aria-pressed'),
+        label: btn.getAttribute('aria-label'),
+        tip: btn.getAttribute('data-tip'),
+        pulseOn: dw.querySelector('[data-anim="pulse"]').classList.contains('st-pulse-on'),
+        dwPausedClass: dw.classList.contains('vl-fig-paused'),
+      };
+    })()`);
+    assert.equal(afterClickPause.paused, true);
+    assert.ok(afterClickPause.timeAfterPause > 0, 'user pause must preserve current SMIL time (WCAG G4)');
+    assert.equal(afterClickPause.pressed, 'true');
+    assert.equal(afterClickPause.label, '播放「连续流动图」动画');
+    assert.equal(afterClickPause.tip, '播放动画');
+    assert.equal(afterClickPause.pulseOn, false);
+    assert.equal(afterClickPause.dwPausedClass, true);
+
+    const afterClickResume = await cdp.evalJs(`(() => {
+      const fig = [...document.querySelectorAll('#qa-qa1 .view-fig')].find((f) => f.querySelector('.vt')?.textContent.trim() === '连续流动图');
+      const svg = fig.querySelector('.dw > svg');
+      const btn = fig.querySelector('.vl-fig-motion-btn');
+      const dw = fig.querySelector('.dw');
+      btn.click();
+      return {
+        paused: svg.animationsPaused(),
+        pressed: btn.getAttribute('aria-pressed'),
+        label: btn.getAttribute('aria-label'),
+        pulseOn: dw.querySelector('[data-anim="pulse"]').classList.contains('st-pulse-on'),
+        dwPausedClass: dw.classList.contains('vl-fig-paused'),
+      };
+    })()`);
+    assert.deepEqual(afterClickResume, {
+      paused: false,
+      pressed: 'false',
+      label: '暂停「连续流动图」动画',
+      pulseOn: true,
+      dwPausedClass: false,
+    });
+
+    // Focus per-figure button: first Escape dismisses tooltip, second Escape pauses playing animation without moving focus
+    await cdp.evalJs(`(() => {
+      const btn = document.querySelector('#qa-qa1 .vl-fig-motion-btn');
+      btn.scrollIntoView({ block: 'center' });
+      btn.focus();
+    })()`);
+    await new Promise((r) => setTimeout(r, 80));
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await new Promise((r) => setTimeout(r, 60));
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await new Promise((r) => setTimeout(r, 60));
+    const afterFigEsc = await cdp.evalJs(`(() => {
+      const fig = document.querySelector('#qa-qa1 .view-fig');
+      const btn = fig.querySelector('.vl-fig-motion-btn');
+      const svg = fig.querySelector('.dw > svg');
+      return {
+        paused: svg.animationsPaused(),
+        pressed: btn.getAttribute('aria-pressed'),
+        focusKept: document.activeElement === btn,
+      };
+    })()`);
+    assert.deepEqual(afterFigEsc, { paused: true, pressed: 'true', focusKept: true });
+    // Resume back to playing for subsequent checks
+    await cdp.evalJs('document.querySelector("#qa-qa1 .vl-fig-motion-btn").click()');
+
+    // 1c. Verify data-anim="draw"-only note page (t-anim) does not inject .vl-fig-motion-btn,
+    //     and SMIL duration matrix page (t-smil-matrix) injects only on indefinite & >5s SVGs
+    await cdp.navigate(`http://127.0.0.1:${port}/${slug}/?v=anim#t=t-anim`);
+    assert.equal(await cdp.evalJs('document.querySelectorAll(".vl-fig-motion-btn").length'), 0);
+
+    await cdp.navigate(`http://127.0.0.1:${port}/${slug}/?v=matrix#t=t-smil-matrix`);
+    const matrixCounts = await cdp.evalJs(`(() => Object.fromEntries(
+      [...document.querySelectorAll('.view-fig')].map((f) => [
+        (f.querySelector('.vt')?.textContent || '').trim(),
+        f.querySelectorAll('.vl-fig-motion-btn').length,
+      ])
+    ))()`);
+    assert.deepEqual(matrixCounts, {
+      '连续流动图': 1,
+      '短动效图': 0,
+      '纯静态图': 0,
+      '长周期有限动效图': 1,
+    });
+
+    // 1d. Verify retell page (.view-fig.keepable) renders .vl-fig-motion-btn non-overlapping with .keep
+    await cdp.navigate(`http://127.0.0.1:${port}/${slug}/?v=retell#t=r%3Aqa1`);
+    const retellBtnGeom = await cdp.evalJs(`(() => {
+      const fig = document.querySelector('.view-fig.keepable');
+      const keep = fig && fig.querySelector('.keep');
+      const btn = fig && fig.querySelector('.vl-fig-motion-btn');
+      if (!keep || !btn) return { found: false };
+      const kr = keep.getBoundingClientRect();
+      const br = btn.getBoundingClientRect();
+      return {
+        found: true,
+        btnW: br.width,
+        btnH: br.height,
+        noOverlap: br.right <= kr.left || kr.right <= br.left || br.bottom <= kr.top || kr.bottom <= br.top,
+      };
+    })()`);
+    assert.equal(retellBtnGeom.found, true, 'retell keepable SMIL figure must have both .keep and .vl-fig-motion-btn');
+    assert.ok(retellBtnGeom.btnW >= 24 && retellBtnGeom.btnH >= 24);
+    assert.equal(retellBtnGeom.noOverlap, true, '.vl-fig-motion-btn must not overlap .keep button');
+
+    // 1e. Verify target size (>= 24x24) and SC 1.4.11 contrast (>= 3:1) in both light and dark themes
+    await cdp.navigate(`http://127.0.0.1:${port}/${slug}/`);
+    const contrastReport = await cdp.evalJs(`(() => {
+      const parseRgb = (s) => {
+        const m = /rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/.exec(String(s || ''));
+        return m ? [+m[1], +m[2], +m[3]] : [0, 0, 0];
+      };
+      const lum = ([r, g, b]) => {
+        const f = (c) => { const v = c / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+      };
+      const ratio = (c1, c2) => {
+        const l1 = lum(parseRgb(c1));
+        const l2 = lum(parseRgb(c2));
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+      const btn = document.querySelector('#qa-qa1 .vl-fig-motion-btn');
+      const results = {};
+      for (const theme of ['light', 'dark']) {
+        document.documentElement.setAttribute('data-theme', theme);
+        const surfaceBg = getComputedStyle(document.querySelector('#qa-qa1 .a')).backgroundColor;
+        const csDefault = getComputedStyle(btn);
+        btn.click();
+        const csPaused = getComputedStyle(btn);
+        btn.click();
+        const r = btn.getBoundingClientRect();
+        results[theme] = {
+          width: r.width,
+          height: r.height,
+          iconDefault: ratio(csDefault.color, csDefault.backgroundColor),
+          borderDefault: ratio(csDefault.borderTopColor, surfaceBg),
+          iconPaused: ratio(csPaused.color, csPaused.backgroundColor),
+          borderPaused: ratio(csPaused.borderTopColor, surfaceBg),
+        };
+      }
+      document.documentElement.removeAttribute('data-theme');
+      return results;
+    })()`);
+    for (const theme of ['light', 'dark']) {
+      const t = contrastReport[theme];
+      assert.ok(t.width >= 24 && t.height >= 24, `${theme} button size must be >= 24x24, got ${t.width}x${t.height}`);
+      assert.ok(t.iconDefault >= 3, `${theme} default icon contrast must be >= 3:1, got ${t.iconDefault.toFixed(2)}`);
+      assert.ok(t.borderDefault >= 3, `${theme} default border contrast must be >= 3:1, got ${t.borderDefault.toFixed(2)}`);
+      assert.ok(t.iconPaused >= 3, `${theme} paused icon contrast must be >= 3:1, got ${t.iconPaused.toFixed(2)}`);
+      assert.ok(t.borderPaused >= 3, `${theme} paused border contrast must be >= 3:1, got ${t.borderPaused.toFixed(2)}`);
+    }
+
+    // 2. Navigate to home page: SMIL model plays, has non-nested .vl-fig-motion-btn sibling of a.model, clicking pauses without navigating
     await cdp.navigate(`http://127.0.0.1:${port}/`);
-    assert.equal(await cdp.evalJs("document.querySelector('#mlist .dw svg').animationsPaused()"), false);
+    const homeSmilCheck = await cdp.evalJs(`(() => {
+      const btn = document.querySelector('#mlist .vl-fig-motion-btn');
+      const svg = document.querySelector('#mlist .dw svg');
+      const initPaused = svg.animationsPaused();
+      const insideAnchor = !!(btn && btn.closest('a'));
+      const inMw = !!(btn && btn.parentElement && btn.parentElement.classList.contains('mw'));
+      const r = btn ? btn.getBoundingClientRect() : { width: 0, height: 0 };
+      btn.click();
+      const pausedAfterClick = svg.animationsPaused();
+      const pressedAfterClick = btn.getAttribute('aria-pressed');
+      btn.click();
+      const resumedAfterClick = svg.animationsPaused();
+      return {
+        initPaused,
+        insideAnchor,
+        inMw,
+        width: r.width,
+        height: r.height,
+        pausedAfterClick,
+        pressedAfterClick,
+        resumedAfterClick,
+        pathname: location.pathname,
+      };
+    })()`);
+    assert.equal(homeSmilCheck.initPaused, false);
+    assert.equal(homeSmilCheck.insideAnchor, false, 'home .vl-fig-motion-btn must not be nested inside <a>');
+    assert.equal(homeSmilCheck.inMw, true, 'home .vl-fig-motion-btn must be direct child of .mw');
+    assert.ok(homeSmilCheck.width >= 24 && homeSmilCheck.height >= 24);
+    assert.equal(homeSmilCheck.pausedAfterClick, true);
+    assert.equal(homeSmilCheck.pressedAfterClick, 'true');
+    assert.equal(homeSmilCheck.resumedAfterClick, false);
+    assert.equal(homeSmilCheck.pathname, '/', 'clicking home .vl-fig-motion-btn must not trigger navigation');
 
-    // OS prefers-reduced-motion: reduce on fresh page load
+    // OS prefers-reduced-motion: reduce on fresh page load: paused by default, button aria-pressed="true", user can still play on demand
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     await cdp.navigate(`http://127.0.0.1:${port}/${slug}/`);
-    const reloadReduced = await cdp.evalJs(`(() => ({
-      paused: document.querySelector('.dw svg').animationsPaused(),
-    }))()`);
-    assert.equal(reloadReduced.paused, true);
+    const reloadReduced = await cdp.evalJs(`(() => {
+      const svg = document.querySelector('.dw svg');
+      const btn = document.querySelector('#qa-qa1 .vl-fig-motion-btn');
+      const initPaused = svg.animationsPaused();
+      const initPressed = btn.getAttribute('aria-pressed');
+      btn.click();
+      const afterManualPlay = svg.animationsPaused();
+      const pressedAfterManualPlay = btn.getAttribute('aria-pressed');
+      return { initPaused, initPressed, afterManualPlay, pressedAfterManualPlay };
+    })()`);
+    assert.deepEqual(reloadReduced, {
+      initPaused: true,
+      initPressed: 'true',
+      afterManualPlay: false,
+      pressedAfterManualPlay: 'false',
+    });
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
     await cdp.navigate(`http://127.0.0.1:${port}/`);
 
@@ -537,7 +803,7 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + l
     const textAfter = await cdp.evalJs('document.querySelector("#qa-qa1 .a").textContent');
     assert.equal(textAfter, textBefore, '.a textContent must remain identical');
 
-    // 5. Mobile viewport (390x844): tooltip stays within viewport
+    // 5. Mobile viewport (390x844): tooltip stays within viewport & .vl-fig-motion-btn >= 24x24
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await new Promise((r) => setTimeout(r, 150));
     const mobileTip = await cdp.evalJs(`(() => {
@@ -546,13 +812,18 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + l
       rt.focus();
       const tip = document.getElementById('vl-tooltip');
       const tr = tip.getBoundingClientRect();
+      const figBtn = document.querySelector('#qa-qa1 .vl-fig-motion-btn');
+      const fbr = figBtn ? figBtn.getBoundingClientRect() : { width: 0, height: 0 };
       return {
         hidden: tip.hidden,
         inViewport: tr.left >= 0 && tr.top >= 0 && tr.right <= window.innerWidth && tr.bottom <= window.innerHeight,
+        figBtnW: fbr.width,
+        figBtnH: fbr.height,
       };
     })()`);
     assert.equal(mobileTip.hidden, false);
     assert.equal(mobileTip.inViewport, true, 'tooltip must not clip on 390px mobile viewport');
+    assert.ok(mobileTip.figBtnW >= 24 && mobileTip.figBtnH >= 24, `mobile .vl-fig-motion-btn must be >= 24x24, got ${mobileTip.figBtnW}x${mobileTip.figBtnH}`);
   } finally {
     if (cdp) await cdp.close();
     server.kill('SIGTERM');
