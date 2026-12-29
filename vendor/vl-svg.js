@@ -1282,13 +1282,19 @@
   }
 
   function effectiveElementOpacity(el, svg) {
-    let op = 1;
+    let op = declaredOpacity(el, svg);
+    if (op <= 0) return 0;
+    const inStepPic = !!(svg && svg.closest && svg.closest('.st-pic'));
     for (let cur = el; cur && cur !== svg; cur = cur.parentElement) {
-      const v = parseFloat(getComputedStyle(cur).opacity);
-      if (Number.isFinite(v)) op *= Math.min(1, Math.max(0, v));
-      if (op <= 0) return 0;
+      if (!cur.classList) continue;
+      if (cur.classList.contains('st-off')) return 0;
+      if (!inStepPic) continue;
+      const hasDeclared = Boolean((cur.style && cur.style.getPropertyValue('opacity').trim()) || cur.hasAttribute('opacity'));
+      if (hasDeclared) continue;
+      if (cur.classList.contains('st-said')) op *= 0.75;
+      else if (cur.classList.contains('st-dim')) op *= 0.72;
     }
-    return op;
+    return clamp01(op);
   }
 
   // ---------- 暗色下改写写死的颜色 ----------
@@ -1388,6 +1394,7 @@
     for (const svg of svgs) {
       if (!svg.dataset.vlToned) continue;
       delete svg.dataset.vlToned;
+      delete svg.dataset.vlToneStep;
       for (const el of [svg, ...svg.querySelectorAll('[data-vl-tone]')]) {
         if (!el.dataset.vlTone) continue;
         for (const [name, value, prio] of JSON.parse(el.dataset.vlTone)) {
@@ -1432,7 +1439,7 @@
 
     const items = [];
     svg.querySelectorAll(TONE_SHAPES + ', text, tspan, .vlm-box').forEach((el) => {
-      if (el.closest('clipPath, mask') || (el.closest('foreignObject') && !el.classList.contains('vlm-box'))) return;
+      if (el.closest('clipPath, mask, .st-off') || (el.closest('foreignObject') && !el.classList.contains('vlm-box'))) return;
       const r = el.getBoundingClientRect();
       const tag = el.tagName.toLowerCase();
       items.push({
@@ -1532,6 +1539,7 @@
     });
 
     svg.querySelectorAll('animate').forEach((el) => {
+      if (el.closest('.st-off')) return;
       if (!/^(?:fill|stroke)$/i.test(el.getAttribute('attributeName') || '')) return;
       for (const name of ['from', 'to', 'values']) {
         const raw = el.getAttribute(name);
@@ -1547,7 +1555,24 @@
     return writes;
   }
 
-  function adaptTones(svgs) {
+  function isStepToneSvg(svg) {
+    return Boolean(svg && ((svg.closest && svg.closest('.st-pic')) || (svg.querySelector && svg.querySelector('[data-step], [data-say]'))));
+  }
+
+  function stepToneSignature(svg) {
+    const nodes = svg.querySelectorAll('[data-step], [data-say]');
+    if (!nodes.length) {
+      const offCount = svg.querySelectorAll('.st-off').length;
+      return offCount ? 'off:' + offCount : '';
+    }
+    let sig = '';
+    for (let i = 0; i < nodes.length; i++) {
+      sig += nodes[i].classList.contains('st-off') ? '0' : '1';
+    }
+    return sig;
+  }
+
+  function adaptTones(svgs, opts) {
     const rootStyle = getComputedStyle(document.documentElement);
     const sheet = parseCssRgba(rootStyle.getPropertyValue('--sheet')) || { r: 22, g: 28, b: 36, a: 1 };
     const cache = new Map();
@@ -1556,16 +1581,33 @@
       if (!cache.has(v)) cache.set(v, isHardColor(v, rootStyle));
       return cache.get(v);
     };
-    const visible = (svg) => { const r = svg.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-    const rough = svgs.filter((svg) => svg.dataset.vlToned === 'rough' && visible(svg));
-    if (rough.length) restoreTones(rough);
+    const recheck = !!(opts && opts.recheck);
+    const stepSigs = new Map();
+    const toRestore = [];
+    for (const svg of svgs) {
+      if (!svg || !svg.isConnected) continue;
+      const isStep = isStepToneSvg(svg);
+      const sig = isStep ? stepToneSignature(svg) : '';
+      if (isStep) stepSigs.set(svg, sig);
+      if (svg.dataset.vlToned === 'rough') {
+        const r = svg.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) toRestore.push(svg);
+      } else if (recheck && isStep && svg.dataset.vlToned && svg.dataset.vlToneStep !== sig) {
+        toRestore.push(svg);
+      }
+    }
+    if (toRestore.length) restoreTones(toRestore);
     const plans = [];
     for (const svg of svgs) {
-      if (!svg.isConnected || svg.dataset.vlToned || !usesHardColors(svg, isHard)) continue;
-      plans.push([svg, visible(svg) ? 'full' : 'rough', planTones(svg, isHard, sheet)]);
+      if (!svg || !svg.isConnected || svg.dataset.vlToned || !usesHardColors(svg, isHard)) continue;
+      const r = svg.getBoundingClientRect();
+      const vis = r.width > 0 && r.height > 0;
+      plans.push([svg, vis ? 'full' : 'rough', stepSigs.get(svg), planTones(svg, isHard, sheet)]);
     }
-    for (const [svg, state, writes] of plans) {
+    for (const [svg, state, sig, writes] of plans) {
       svg.dataset.vlToned = state;
+      if (sig !== undefined) svg.dataset.vlToneStep = sig;
+      else delete svg.dataset.vlToneStep;
       for (const [el, name, value, isAttr] of writes) setToned(el, name, value, isAttr);
     }
   }
@@ -1588,7 +1630,7 @@
     if (opts && opts.recheck) {
       restoreContrastGuards(svgs);
     }
-    adaptTones(svgs);
+    adaptTones(svgs, opts);
 
     // 1. 纯读阶段：跨所有 SVG 读取主题令牌、可见图形与文本边界框和计算样式
     const rootStyle = getComputedStyle(document.documentElement);
