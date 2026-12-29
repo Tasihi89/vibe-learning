@@ -82,6 +82,9 @@ const fixture = {
     { t: 'view', kind: 'instance', title: '设置', rows: [{ label: '端口', value: '8080' }, { label: '一个很长的值', value: 'http://127.0.0.1:8080/index.html?some=very-long-query-string-to-test-wrapping' }] },
     { t: 'view', kind: 'timeline', events: [{ when: '2016-02', what: '事件', note: '说明' }, { when: '2020-11', what: '事件二' }] },
     { t: 'view', kind: 'scale', unit: '毫秒', log: true, items: [{ name: '本机', value: 0.1 }, { name: '同城', value: 5 }, { name: '另一个大洲的服务器', value: 180 }] },
+    { t: 'view', kind: 'scale', title: '小于 1 对数回归', log: true, items: [{ name: '万分之一', value: 0.0001 }, { name: '千分之一', value: 0.001 }, { name: '百分之一', value: 0.01 }] },
+    { t: 'view', kind: 'scale', title: '混合正负线性回归', unit: '°C', items: [{ name: '液氮沸点', value: -196 }, { name: '冰点', value: 0 }, { name: '沸点', value: 100 }] },
+    { t: 'view', kind: 'scale', title: '全负线性回归', unit: 'dBm', items: [{ name: '极弱信号', value: -90 }, { name: '中等信号', value: -20 }, { name: '强信号', value: -1 }] },
     { t: 'view', kind: 'formula', tex: 'E = mc^2', parts: [{ sym: 'E', means: '能量' }, { sym: 'c', means: '光速' }], read: '能量等于质量乘以光速的平方。' },
     { t: 'saved', path: 'files/样例.md', note: '说明' },
     // 一步步的图、截图、折叠块（课程里用的）
@@ -165,6 +168,40 @@ const runner = `<script>
     const box = document.getElementById('stream-scroll');
     if (box.scrollWidth > box.clientWidth + 2) out.push({ where: '学习流', kind: '横向溢出', detail: '内容宽 ' + box.scrollWidth + '，可见宽 ' + box.clientWidth });
     if (where === '学习流') for (const k of ${JSON.stringify(KINDS)}) if (!document.querySelector('#stream .v-' + k)) out.push({ where, kind: '图没画出来', detail: k });
+    if (where === '学习流') {
+      const scales = [...document.querySelectorAll('#main .qa[data-qa="zz-check"] .v-scale')];
+      for (const sc of scales) {
+        for (const bar of sc.querySelectorAll('.sc-bar i')) {
+          const st = bar.getAttribute('style') || '';
+          if (st.includes('width:-') || st.includes('NaN')) out.push({ where, kind: 'scale 柱条样式非法', detail: st });
+        }
+      }
+      const byTitle = (t) => scales.find((f) => (f.querySelector('figcaption')?.textContent || '').trim() === t);
+      const sub1 = byTitle('小于 1 对数回归');
+      if (sub1) {
+        const ws = [...sub1.querySelectorAll('.sc-bar i')].map((i) => i.getAttribute('style'));
+        if (ws.join(',') !== 'width:6.0%,width:53.0%,width:100.0%') out.push({ where, kind: '小于 1 对数柱宽失真', detail: ws.join(',') });
+      }
+      const mixed = byTitle('混合正负线性回归');
+      if (mixed) {
+        const bars = [...mixed.querySelectorAll('.sc-bar i')];
+        const axis = mixed.querySelector('.sc-axis');
+        if (!axis || axis.getAttribute('style') !== 'left:66.2%') out.push({ where, kind: '混合正负零轴位置不对', detail: axis ? axis.getAttribute('style') : '缺零轴' });
+        if (bars.length === 3) {
+          const zW = bars[1].getBoundingClientRect().width;
+          if (!bars[0].classList.contains('neg') || !bars[1].classList.contains('zero') || !bars[2].classList.contains('pos') || zW > 12) {
+            out.push({ where, kind: '混合正负柱条方向或零标异常', detail: bars.map((b) => b.className + ':' + b.getAttribute('style')).join(' | ') + ' zeroW=' + zW });
+          }
+        }
+      }
+      const allNeg = byTitle('全负线性回归');
+      if (allNeg) {
+        const ws = [...allNeg.querySelectorAll('.sc-bar i')].map((i) => i.getBoundingClientRect().width);
+        if (ws.length !== 3 || !(ws[0] > ws[1] && ws[1] > ws[2] && ws[2] > 0)) {
+          out.push({ where, kind: '全负线性柱宽未按绝对值区分', detail: ws.map((x) => x.toFixed(1)).join(',') });
+        }
+      }
+    }
     function checkSvgGeometry(svg, fig, whereLabel) {
       const svgRect = svg.getBoundingClientRect();
       if (svgRect.width <= 0 || svgRect.height <= 0) return;

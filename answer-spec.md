@@ -160,3 +160,5 @@
 **formula · 公式**：`tex` 用纯 LaTeX（公式内 `%` 写成 `\%`）；`parts[].sym` 仅写单个纯 LaTeX 符号（多个符号分条写，不混中文说明）；`parts[].means` 与 `read` 用大白话解释（需要符号时用 `$…$`）。
 
 {"t":"view","kind":"formula","tex":"E = mc^2","parts":[{"sym":"E","means":"能量"},{"sym":"c","means":"光速"}],"read":"……"}
+
+**scale · 尺度**：量级或数值比例对比。`log: true`（对数刻度）要求 `items[].value` 均为正数（支持小于 1 的小数）；线性模式（省略 `log` 或 `log: false`）支持正数、负数及混合正负对比。
