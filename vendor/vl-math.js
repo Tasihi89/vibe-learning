@@ -769,6 +769,29 @@
     return out;
   }
 
+  // 基于 scanMath 的公式安全截断：当截断点落入数学公式 token 内部时，回退到该公式起始位置前截断，
+  // 避免切出未闭合的 $...$ / $$...$$ / \(...\) / \[...\] 定界符；若首个公式本身超长，则保留完整公式。
+  function truncateMath(s, n) {
+    const str = String(s == null ? '' : s);
+    const limit = Number(n);
+    if (!str || !Number.isFinite(limit) || limit < 0 || str.length <= limit) return str;
+    if (limit === 0) return '…';
+    if (str.indexOf('$') < 0 && str.indexOf('\\(') < 0 && str.indexOf('\\[') < 0 && str.indexOf('\\begin{') < 0) {
+      return str.slice(0, limit) + '…';
+    }
+    const tokens = scanMath(str, { preserveCode: false });
+    for (let i = 0; i < tokens.length; i++) {
+      const tk = tokens[i];
+      if (tk.type === 'math' && tk.start < limit && limit < tk.end) {
+        const before = str.slice(0, tk.start).trimEnd();
+        if (before) return before + '…';
+        return str.slice(0, tk.end) + (tk.end < str.length ? '…' : '');
+      }
+      if (tk.end >= limit) break;
+    }
+    return str.slice(0, limit) + '…';
+  }
+
   return {
     LATEX_BFNRT_COMMANDS,
     LATEX_BFNRT_RE,
@@ -783,5 +806,6 @@
     hasUnclosedMathDelim,
     protectSvgMathLt,
     inlineMathHTML,
+    truncateMath,
   };
 });

@@ -234,13 +234,13 @@
     return [{ type: 'text', raw: String(text == null ? '' : text), start: 0, end: String(text == null ? '' : text).length }];
   }
 
-  function renderKatex(tex, { displayMode = false, stripDelims = false, context = '' } = {}) {
+  function renderKatex(tex, { displayMode = false, allowDisplay = true, stripDelims = false, context = '' } = {}) {
     if (!window.katex) return null;
     const src = texFix(stripDelims ? stripMathDelims(tex) : String(tex == null ? '' : tex)).trim();
     if (!src) return null;
     const m = VLM();
     const dispRe = (m && m.DISPLAY_ENV_RE) || FALLBACK_DISPLAY_ENV_RE;
-    const effectiveDisplay = Boolean(displayMode) || dispRe.test(src);
+    const effectiveDisplay = allowDisplay ? (Boolean(displayMode) || dispRe.test(src)) : false;
     try {
       return window.katex.renderToString(src, {
         throwOnError: true,
@@ -291,7 +291,7 @@
         out += tk.raw;
         continue;
       }
-      const h = renderKatex(tk.tex, { displayMode: allowDisplay && tk.display, context });
+      const h = renderKatex(tk.tex, { displayMode: allowDisplay && tk.display, allowDisplay, context });
       // 解析失败时降级为等宽代码片段，绝不输出红色 .katex-error 或泄漏 VLMATHx0x 占位符
       const html = h != null ? h : ('<code class="math-fallback">' + esc(texFix(tk.tex).trim() || tk.raw) + '</code>');
       box.push(html);

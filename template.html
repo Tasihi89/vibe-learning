@@ -102,7 +102,7 @@ a { color: var(--accent); }
 .toc-chap i { font-style: normal; width: 1em; flex: none; }
 .toc-head .toc-title { flex: none; white-space: nowrap; }
 .toc ul.toc-flat { margin-left: 0; padding-left: 0; border-left: 0; }
-.toc-i .katex { font-size: 1em; }
+.toc-i .katex, .crumbs .katex, .trail-i .katex, .inv .katex, .rt-card .katex, .mb-h .katex, .mb-q .katex, .mn .katex, .card-quote .katex, .cq .katex, .fq .katex, .shot figcaption .katex { font-size: 1em; }
 .toc ul { list-style: none; margin: 0; padding: 0; }
 .toc ul ul { margin-left: 14px; padding-left: 6px; border-left: 1px solid var(--rule); }
 .toc-i { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; text-align: left; font: inherit; color: var(--ink-2); padding: 4px 8px; border-radius: 6px; cursor: pointer; }
@@ -123,14 +123,14 @@ a { color: var(--accent); }
 .trail li.now::before { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .trail li[data-tag]::before { background: var(--te); }
 .trail-i { display: block; border: 0; background: none; padding: 0; text-align: left; font: inherit; color: var(--ink-2); cursor: pointer; }
-.trail-i span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.trail-i > span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 button.trail-i:hover { color: var(--accent); }
 .trail li:first-child .trail-i { color: var(--ink); font-weight: 600; }
 .trail li.now .trail-i { color: var(--ink); font-weight: 600; cursor: default; }
 .trail.inline { margin: 0 0 22px; }
 .trail.inline li { padding-bottom: 4px; }
 .trail.inline li::after { top: 16px; }
-.trail.inline .trail-i span { -webkit-line-clamp: 1; }
+.trail.inline .trail-i > span { -webkit-line-clamp: 1; }
 @media (min-width: 1440px) { .main > .trail.inline { display: none; } }
 @media (max-width: 1439px) { .grid > .toc { display: none; } }
 @media (max-width: 1079px) {
@@ -299,7 +299,7 @@ tspan.cm.on { fill: var(--accent); }
 /* 邀请他讲一讲：和赞踩一样小、淡，在回答外面，不混进回答的文字 */
 .inv { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; margin: 6px 0 0 6px; padding: 5px 11px 5px 9px; border: 1px solid var(--rule-ui); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 13px; line-height: 1.5; text-align: left; cursor: pointer; transition: color .12s, border-color .12s; }
 .inv svg { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.inv span { min-width: 0; overflow-wrap: anywhere; }
+.inv > span { min-width: 0; overflow-wrap: anywhere; }
 .inv:hover { color: var(--accent); border-color: var(--accent); }
 .card .fb { margin: 2px 0 0; }
 .card:not(.on) .fb-r { display: none; }
@@ -314,7 +314,7 @@ tspan.cm.on { fill: var(--accent); }
 .rt-card[data-tag] { background: var(--tc); border-color: color-mix(in srgb, var(--te) 25%, var(--rule)); }
 .rt-card b { font-weight: 600; font-size: 15px; line-height: 1.45; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .rt-card p { margin: 0; flex: 1; color: var(--ink-2); font-size: 13.5px; line-height: 1.55; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
-.rt-card span { color: var(--ink-3); font-size: 12.5px; }
+.rt-card > span { color: var(--ink-3); font-size: 12.5px; }
 .toc > ul > li.toc-group { margin-top: 14px; }
 .btn.on { color: var(--accent); border-color: var(--border-interactive-active); }
 .flash { animation: flash 1.8s ease-out; }
@@ -334,7 +334,7 @@ tspan.cm.on { fill: var(--accent); }
 .mblock.cur { box-shadow: 0 0 0 2px var(--accent); }
 .mblock[data-tag] { background: var(--tc); border-color: color-mix(in srgb, var(--te) 30%, var(--rule)); }
 .mb-h, .mb-q { flex: none; display: flex; align-items: center; width: 100%; border: 0; background: none; text-align: left; font: inherit; cursor: pointer; color: var(--ink); }
-.mb-h span, .mb-q span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.mb-h > span, .mb-q > span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .mb-h { position: relative; padding: 4px 30px 4px 14px; font-size: 12px; line-height: 1.4; color: var(--ink-2); border-bottom: 1px solid var(--rule); }
 .mb-h::before { content: ''; position: absolute; left: 6px; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--marker); }
 .mblock[data-tag] .mb-h::before { background: var(--te); }
@@ -344,7 +344,7 @@ tspan.cm.on { fill: var(--accent); }
 .mb-q + .mb-q { border-top: 1px solid color-mix(in srgb, var(--rule) 70%, transparent); }
 .mb-h:hover, .mb-q:hover { background: color-mix(in srgb, var(--accent) 9%, transparent); }
 .mn { position: absolute; display: flex; align-items: center; text-align: left; border: 1.5px solid var(--rule-ui); background: var(--sheet); border-radius: 9px; padding: 4px 10px; font-size: 13px; line-height: 1.4; cursor: pointer; color: var(--ink); }
-.mn span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.mn > span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .mn:hover { border-color: var(--accent); }
 .mmark { border: 0; border-radius: 3px; background: var(--marker); color: var(--marker-ink); font-size: 12.5px; }
 .mm path.pm { stroke-dasharray: 3 3; }
@@ -1171,7 +1171,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     // 截图：一排小图，点了看大图
     if (b.t === 'img') {
       const items = arr(b.items).filter((it) => it && mediaSrc(it.src));
-      return items.length ? '<div class="shots">' + items.map((it, idx) => '<figure class="shot"><img src="' + esc(mediaSrc(it.src)) + '" alt="' + esc(it.caption || ('课程截图 ' + (idx + 1))) + '" loading="lazy" data-zoom>' + (it.caption ? '<figcaption>' + esc(it.caption) + '</figcaption>' : '') + '</figure>').join('') + '</div>' : '';
+      return items.length ? '<div class="shots">' + items.map((it, idx) => '<figure class="shot"><img src="' + esc(mediaSrc(it.src)) + '" alt="' + esc(it.caption || ('课程截图 ' + (idx + 1))) + '" loading="lazy" data-zoom>' + (it.caption ? '<figcaption>' + mathText(it.caption) + '</figcaption>' : '') + '</figure>').join('') + '</div>' : '';
     }
     // 折叠块：老师原话（raw）、自测题（quiz，标题是题目，点开是答案）；缓存内部 HTML，展开态留在外层 <details>
     if (b.t === 'fold') {
@@ -1432,7 +1432,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   // 问答的 thread 写着它在哪一页（没有就是开头那一页）。一条备注的第一个问答带着 anchor：
   // 它从哪个问答的回答里、选中的哪一段长出来（start、end 是那段在回答文字里的位置）
   const plain = (t) => String(t).replace(/\s+/g, ' ').trim();
-  const short = (s, n) => { const t = plain(s); return t.length > n ? t.slice(0, n) + '…' : t; };
+  const short = (s, n) => { const t = plain(s); return window.VLMath && typeof window.VLMath.truncateMath === 'function' ? window.VLMath.truncateMath(t, n) : (t.length > n ? t.slice(0, n) + '…' : t); };
   const pageOf = (qa) => qa.thread || '';
   // 课程项目：topic.json 里有 course，开头那一页先放这一集的笔记（问答里带 lesson 的那些），分预习、复习两段（以前做的还有「学」）
   const COURSE = () => (TOPIC.course && typeof TOPIC.course === 'object' ? TOPIC.course : null);
@@ -2053,7 +2053,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!v || !str(v.name) || !qaById(v.qa)) return '';
     const qs = pageQAs(pageOf(qa));
     if (qs[qs.length - 1] !== qa || S.qas.some((q) => q.retell && q.retell.p === v.p)) return '';
-    return '<button type="button" class="inv" data-invite="' + esc(qa.id) + '">' + ICON_RETELL + '<span>用一两句话讲讲「' + esc(short(v.name, 30)) + '」</span></button>';
+    return '<button type="button" class="inv" data-invite="' + esc(qa.id) + '">' + ICON_RETELL + '<span>用一两句话讲讲「' + mathText(short(v.name, 30)) + '」</span></button>';
   }
 
   // ---------- 存储（本机服务，见 serve.mjs） ----------
@@ -2071,14 +2071,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (TOPIC.probing) body = '<p class="lead">正在想该问你哪些基础……</p>';
     else body = arr(TOPIC.probe).map((pq, i) => {
       const sel = S.probeSel[i] || [];
-      return '<div class="probe-q"><div class="probe-t">' + esc(pq.q) + (pq.multi ? '<span class="probe-hint">（可多选）</span>' : '') + '</div><div class="probe-opts">' +
+      return '<div class="probe-q"><div class="probe-t">' + mathText(pq.q) + (pq.multi ? '<span class="probe-hint">（可多选）</span>' : '') + '</div><div class="probe-opts">' +
         arr(pq.options).map((o, j) => {
           const on = sel.includes(j);
-          return '<button type="button" class="fq probe-o' + (on ? ' on' : '') + '" data-probe="' + i + ':' + j + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(o) + '</button>';
+          return '<button type="button" class="fq probe-o' + (on ? ' on' : '') + '" data-probe="' + i + ':' + j + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + mathText(o) + '</button>';
         }).join('') + '</div></div>';
     }).join('');
-    return '<section class="empty probe"><h1>' + esc(TOPIC.title) + '</h1><p class="lead">回答之前，先勾一下你已经会的，讲法会照着调。</p>' +
-      '<p class="probe-ask">你的问题：' + esc(S.homeQ) + '</p>' + body +
+    return '<section class="empty probe"><h1>' + mathText(TOPIC.title) + '</h1><p class="lead">回答之前，先勾一下你已经会的，讲法会照着调。</p>' +
+      '<p class="probe-ask">你的问题：' + mathText(S.homeQ) + '</p>' + body +
       '<div class="probe-act">' + (TOPIC.probing ? '' : '<button type="button" class="fq probe-go" data-probe-go>好了，开始回答</button>') + '<button type="button" class="fq" data-probe-skip>跳过</button></div></section>';
   }
   // 首页那句话问出去：拆问题跟开题一起跑，等它（最多 4 分钟）；拆了就去第一个叶子，所有叶子同时答（2026-12-10）
@@ -2120,13 +2120,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function emptyHTML() {
     if (S.homeQ) return probeHTML();
     if (isSplit()) {
-      return '<section class="empty"><h1>' + esc(TOPIC.title) + '</h1><p class="lead">拆成了这 ' + LEAVES().length + ' 个问题，一页答一个。点哪个看哪个；在这里再问，就多一页。</p><div class="starters">' +
-        LEAVES().map((x, i) => '<button type="button" class="fq" data-go="' + esc(x.t) + '">' + (i + 1) + '. ' + esc(x.q) + (pageQAs(x.t).length || pendOf(x.t) || liveOn(x.t) ? '' : '<small class="fq-unanswered">（还没答）</small>') + '</button>').join('') + '</div></section>';
+      return '<section class="empty"><h1>' + mathText(TOPIC.title) + '</h1><p class="lead">拆成了这 ' + LEAVES().length + ' 个问题，一页答一个。点哪个看哪个；在这里再问，就多一页。</p><div class="starters">' +
+        LEAVES().map((x, i) => '<button type="button" class="fq" data-go="' + esc(x.t) + '">' + (i + 1) + '. ' + mathText(x.q) + (pageQAs(x.t).length || pendOf(x.t) || liveOn(x.t) ? '' : '<small class="fq-unanswered">（还没答）</small>') + '</button>').join('') + '</div></section>';
     }
-    if (S.splitWait) return '<section class="empty"><h1>' + esc(TOPIC.title) + '</h1><p class="lead">在读材料、看要不要把这个问题拆开（约一分钟）……</p></section>';
+    if (S.splitWait) return '<section class="empty"><h1>' + mathText(TOPIC.title) + '</h1><p class="lead">在读材料、看要不要把这个问题拆开（约一分钟）……</p></section>';
     const starters = arr(TOPIC.starters).filter(str);
-    return '<section class="empty"><h1>' + esc(TOPIC.title) + '</h1>' + (TOPIC.scope ? '<p class="lead">' + esc(TOPIC.scope) + '</p>' : '') +
-      (starters.length ? '<div class="starters">' + starters.map((q, i) => '<button type="button" class="fq" data-starter="' + i + '">' + esc(q) + '</button>').join('') + '</div>' : '') + '</section>';
+    return '<section class="empty"><h1>' + mathText(TOPIC.title) + '</h1>' + (TOPIC.scope ? '<p class="lead">' + mathText(TOPIC.scope) + '</p>' : '') +
+      (starters.length ? '<div class="starters">' + starters.map((q, i) => '<button type="button" class="fq" data-starter="' + i + '">' + mathText(q) + '</button>').join('') + '</div>' : '') + '</section>';
   }
   // 复述的图标：一个对话气泡，里面一个绕回来的箭头。收进思维模型的图标：一枚书签，没收是加号，收了是勾
   const ICON_RETELL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-7.5L7 21v-3.5H5a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z"/><path d="M14.9 11.3a2.9 2.9 0 1 1-1-2.4M14.3 7.1l-.4 1.8 1.8.4"/></svg>';
@@ -2201,7 +2201,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const rt = inRetell ? '' : '<button type="button" class="ico rt' + (retellsOf(qa.id).length ? ' on' : '') + '" data-retell="' + esc(qa.id) + '" aria-label="复述" data-tip="复述">' + ICON_RETELL + '</button>';
     // 课程里：预先放好的笔记带 lesson；学习者在笔记某一块旁边问的（near），接在那一块后面，往里缩一点
     const cls = isLesson(qa) ? ' lesson' : !qa.thread && qa.near && COURSE() ? ' asked' : '';
-    return '<article class="qa' + cls + '" id="qa-' + esc(qa.id) + '" data-qa="' + esc(qa.id) + '"><div class="q">' + esc(qa.q) + '</div>' + qImgs(qa.images, qa.fnames) +
+    return '<article class="qa' + cls + '" id="qa-' + esc(qa.id) + '" data-qa="' + esc(qa.id) + '"><div class="q">' + mathText(qa.q) + '</div>' + qImgs(qa.images, qa.fnames) +
       '<div class="a">' + inner + dropWarn(Number(qa.dropped) || 0) + (qa.interrupted ? '<p class="hint">回答中断了，上面是收到的部分。</p>' : '') + undo + rt + '</div>' + fbHTML(qa) + (qa.invite ? inviteHTML(qa) : inRetell && isAsk(qa) ? revealHTML(qa) : '') + '</article>';
   }
   // 一页的问答。课程的开头那一页：这一集的标题，然后笔记一块一块排下来，分三段；
@@ -2247,7 +2247,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     return '<div class="pend-done">' + doneHTML + '</div><div class="pend-tail">' + tailHTML + '</div><div class="pend-drop">' + dropWarn(dropped) + '</div><div class="status" id="live-status" aria-hidden="true">' + esc(liveStatus(L)) + '</div>';
   }
   function liveHTML(L) {
-    return '<article class="qa live-qa"><div class="q">' + esc(L.q) + '</div><div class="a" id="live" data-id="' + esc(L.id) + '" aria-busy="true">' + liveInner(L) + '</div></article>';
+    return '<article class="qa live-qa"><div class="q">' + mathText(L.q) + '</div><div class="a" id="live" data-id="' + esc(L.id) + '" aria-busy="true">' + liveInner(L) + '</div></article>';
   }
   function liveChanged() {
     const activeIds = new Set(S.lives.map((x) => x && x.id).filter(Boolean));
@@ -2318,7 +2318,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const L = liveOn(t);
     if (L) qs = qs.filter((q) => !(q.pending && q.id === L.id));
     const tail = L ? liveHTML(L) : '';
-    const pend = () => '<article class="qa' + (p.near ? ' asked' : '') + '"><div class="q">' + esc(p.q) + '</div>' + qImgs(p.images, p.fnames) + '<div class="a" data-pend="' + esc(p.qid) + '" aria-busy="true">' + pendingInner(p) + '</div></article>';
+    const pend = () => '<article class="qa' + (p.near ? ' asked' : '') + '"><div class="q">' + mathText(p.q) + '</div>' + qImgs(p.images, p.fnames) + '<div class="a" data-pend="' + esc(p.qid) + '" aria-busy="true">' + pendingInner(p) + '</div></article>';
     const lessons = !t && COURSE() ? qs.filter(isLesson) : [];
     const body = qs.map(qaHTML).join('') + (p ? pend() : '') + tail;
     if (!lessons.length) return (!t && body ? '<h1 class="sr-only">' + esc(TOPIC.title || 'Vibe Learning') + '</h1>' : '') + body;
@@ -2339,8 +2339,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const c = COURSE();
     const where = [c.name, c.no ? '第 ' + c.no + ' 集' + (c.total ? '（共 ' + c.total + ' 集）' : '') : ''].filter(str).join(' · ');
     const meta = [c.teacher, c.duration ? '视频 ' + c.duration : ''].filter(str);
-    return '<header class="lesson-head">' + (where ? '<p class="lh-course">' + esc(where) + '</p>' : '') + '<h1>' + esc(TOPIC.title) + '</h1>' +
-      (meta.length ? '<p class="lh-meta">' + meta.map((x) => '<span>' + esc(x) + '</span>').join('') + '</p>' : '') + '</header>';
+    return '<header class="lesson-head">' + (where ? '<p class="lh-course">' + mathText(where) + '</p>' : '') + '<h1>' + mathText(TOPIC.title) + '</h1>' +
+      (meta.length ? '<p class="lh-meta">' + meta.map((x) => '<span>' + mathText(x) + '</span>').join('') + '</p>' : '') + '</header>';
   }
   // 左边的目录：只列页，一页一行，写这一页从哪段选出来；同一页里的追问不列。
   // 备注页挂在它出自的那一页下面，往右缩一格。这一页标出来，通往这一页的那几级字色加深。
@@ -2613,8 +2613,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   // 窄屏：问答最上面的「这一页是怎么来的」：开头那一页，然后每一级是在哪一段选中问出来的。点哪一级回哪一页
   function trailHTML() {
     const item = (t, label) => t === S.page
-      ? '<li class="now" aria-current="page"' + tagAttr(t) + '><span class="trail-i" title="' + esc(label) + '"><span>' + esc(label) + '</span></span></li>'
-      : '<li' + tagAttr(t) + '><button type="button" class="trail-i" data-go="' + esc(t) + '" title="' + esc(label) + '"><span>' + esc(label) + '</span></button></li>';
+      ? '<li class="now" aria-current="page"' + tagAttr(t) + '><span class="trail-i" title="' + esc(label) + '"><span>' + mathText(label) + '</span></span></li>'
+      : '<li' + tagAttr(t) + '><button type="button" class="trail-i" data-go="' + esc(t) + '" title="' + esc(label) + '"><span>' + mathText(label) + '</span></button></li>';
     return '<p class="trail-h">这一页是怎么来的</p><ol>' + item('', TOPIC.title) + pathTo(S.page).map((t) => item(t, t === RT ? pageLabel(t) : '「' + pageLabel(t) + '」')).join('') + '</ol>';
   }
   // 多久以前
@@ -2636,7 +2636,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const qs = pageQAs(t);
       const head = headOf(t);
       const kept = qs.reduce((n, q) => n + arr(q.blocks).filter((b) => b.kept).length, 0);
-      return '<button type="button" class="rt-card" data-go="' + esc(t) + '"' + tagAttr(t) + '><b>' + esc(pageLabel(t)) + '</b><p>' + esc(head ? plain(head.q) : '') + '</p><span>' +
+      return '<button type="button" class="rt-card" data-go="' + esc(t) + '"' + tagAttr(t) + '><b>' + mathText(pageLabel(t)) + '</b><p>' + mathText(head ? plain(head.q) : '') + '</p><span>' +
         [qs.length > 1 ? qs.length + ' 条' : '', kept ? '收进 ' + kept + ' 个思维模型' : '', ago(qs[qs.length - 1].at)].filter(Boolean).join(' · ') + '</span></button>';
     }).join('') + '</div>' : '<p class="hint">还没有复述。</p>') + '</section>';
   }
@@ -2645,18 +2645,18 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const lf = leafOf(t);
     if (lf) {
       const i = LEAVES().indexOf(lf);
-      return '<section class="thread-head"><h1 class="q-quote">' + esc(lf.q) + '</h1><p class="hint">「' + esc(short(TOPIC.title, 40)) + '」拆出来的第 ' + (i + 1) + ' 个问题，共 ' + LEAVES().length + ' 个 · <button type="button" class="linkish" data-go="">看全部</button></p></section>';
+      return '<section class="thread-head"><h1 class="q-quote">' + mathText(lf.q) + '</h1><p class="hint">「' + mathText(short(TOPIC.title, 40)) + '」拆出来的第 ' + (i + 1) + ' 个问题，共 ' + LEAVES().length + ' 个 · <button type="button" class="linkish" data-go="">看全部</button></p></section>';
     }
     const r = retellOf(t);
     if (r) {
       const src = qaById(r.qa);
-      return '<section class="thread-head rt-head"' + tagAttr(t) + '><h1 class="rt-title">' + ICON_RETELL + '<span>复述「' + esc(str(r.name) ? short(r.name, 40) : src ? short(src.q, 60) : '') + '」</span></h1><p class="hint">' +
+      return '<section class="thread-head rt-head"' + tagAttr(t) + '><h1 class="rt-title">' + ICON_RETELL + '<span>复述「' + mathText(str(r.name) ? short(r.name, 40) : src ? short(src.q, 60) : '') + '」</span></h1><p class="hint">' +
         (src ? '<button type="button" class="linkish" data-goqa="' + esc(src.id) + '">看原回答</button>' : '原来的回答找不到了') + (headOf(t) ? ' · ' + cpickHTML(t, 'cpick') : '') + '</p></section>';
     }
     const an = anchorOf(t);
     if (!an) return '<h1 class="sr-only">找不到这一页</h1><p class="hint">找不到这一页。<button type="button" class="linkish" data-go="">回到开头</button></p>';
     const src = qaById(an.qa);
-    return '<section class="thread-head"' + tagAttr(t) + '><h1 class="q-quote">' + esc(an.text) + '</h1><p class="hint">' + (src ? '出自「' + esc(short(src.q, 40)) + '」的回答 · ' : '') +
+    return '<section class="thread-head"' + tagAttr(t) + '><h1 class="q-quote">' + mathText(an.text) + '</h1><p class="hint">' + (src ? '出自「' + mathText(short(src.q, 40)) + '」的回答 · ' : '') +
       '<button type="button" class="linkish" data-back="' + esc(t) + '">回到原文</button>' + (headOf(t) ? ' · ' + cpickHTML(t, 'cpick') + delHTML(t, ' · ') : '') + '</p></section>';
   }
   // 删掉一条备注的按钮。正在回答的那条不给删
@@ -2668,12 +2668,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const draft = S.draft && S.draft.t === n.t;
     const count = qs.length + (pend ? 1 : 0);
     // 卡片里的一步步的图也记着翻到哪一页，和整页里同一个回答用同一个记号
-    let body = qs.map((q) => '<div class="cq">' + esc(q.q) + '</div><div class="ca">' + arr(q.blocks).map((b, i) => keyedBlockHTML(b, q.id + ':' + i)).join('') + '</div>' + fbHTML(q)).join('');
-    if (pend) body += '<div class="cq">' + esc(pend.q) + '</div><div class="ca" data-pend="' + esc(pend.qid) + '" aria-busy="true">' + pendingInner(pend) + '</div>';
+    let body = qs.map((q) => '<div class="cq">' + mathText(q.q) + '</div><div class="ca">' + arr(q.blocks).map((b, i) => keyedBlockHTML(b, q.id + ':' + i)).join('') + '</div>' + fbHTML(q)).join('');
+    if (pend) body += '<div class="cq">' + mathText(pend.q) + '</div><div class="ca" data-pend="' + esc(pend.qid) + '" aria-busy="true">' + pendingInner(pend) + '</div>';
     const btns = (count > 1 ? '<span>' + count + ' 条问答</span>' : '<span></span>') +
       (draft && !pend ? '<button type="button" class="linkish" data-cancel>取消</button>' : qs.length ? '<span class="card-acts">' + cpickHTML(n.t, 'cpick') + delHTML(n.t) + '</span>' : '');
     return '<div class="card' + (S.active === n.t ? ' on' : '') + '" data-t="' + esc(n.t) + '" data-qa="' + esc(n.anchor.qa) + '"' + tagAttr(n.t) + (qs.length ? ' title="点一下展开成整页"' : '') + '>' +
-      '<div class="card-quote">' + esc(n.anchor.text) + '</div>' +
+      '<div class="card-quote">' + mathText(n.anchor.text) + '</div>' +
       (body ? '<div class="card-body">' + body + '</div>' : '') +
       '<div class="card-foot"><textarea class="card-input" rows="1" data-t="' + esc(n.t) + '" aria-label="' + (count ? '追问这条备注' : '针对选中内容提问') + '" placeholder="' + (count ? '追问…' : '想问这段什么？') + '">' + esc(S.inputs[n.t] || '') + '</textarea>' +
       '<div class="card-btns">' + btns + '</div></div></div>';
@@ -2791,7 +2791,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   var NARROW = window.matchMedia ? matchMedia('(max-width: 1079px)') : { matches: false };
   if (NARROW.addEventListener) NARROW.addEventListener('change', () => renderStream());
-  const pendingArticleHTML = (p) => '<article class="qa' + (p.near ? ' asked' : '') + '"><div class="q">' + esc(p.q) + '</div>' + qImgs(p.images, p.fnames) + '<div class="a" data-pend="' + esc(p.qid) + '" aria-busy="true">' + pendingInner(p) + '</div></article>';
+  const pendingArticleHTML = (p) => '<article class="qa' + (p.near ? ' asked' : '') + '"><div class="q">' + mathText(p.q) + '</div>' + qImgs(p.images, p.fnames) + '<div class="a" data-pend="' + esc(p.qid) + '" aria-busy="true">' + pendingInner(p) + '</div></article>';
   function buildEl(html) {
     const tpl = document.createElement('template');
     tpl.innerHTML = html;
@@ -3675,8 +3675,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function renderCrumbs() {
     // 课程的一集：标题前面是课名，点了回到这门课的页
     const c = COURSE();
-    $('crumbs').innerHTML = (courseUrl() ? '<a class="crumb-up" href="' + courseUrl() + '" title="这门课的每一集">' + esc(c.name) + '</a><span class="crumb-sep" aria-hidden="true">/</span>' : '') +
-      '<button type="button" class="crumb" data-go="" title="回到开头那一页">' + esc(TOPIC.title) + '</button>' +
+    $('crumbs').innerHTML = (courseUrl() ? '<a class="crumb-up" href="' + courseUrl() + '" title="这门课的每一集">' + mathText(c.name) + '</a><span class="crumb-sep" aria-hidden="true">/</span>' : '') +
+      '<button type="button" class="crumb" data-go="" title="回到开头那一页">' + mathText(TOPIC.title) + '</button>' +
       '<span class="mode-badge" title="' + ({ fast: '快速模式：aibqh.tech 免费池', balanced: '均衡模式：Wajo Fo', custom: '自定义 API：浏览器直连你自己的接口' }[askMode] || '深度思考模式：whu DeepSeek') + '">' + (MODE_LABEL[askMode] || '深度思考') + '</span>';
     $('ask-input').placeholder = retellOf(S.page) && !pageQAs(S.page).length ? '一两句话讲讲就行' : retellOf(S.page) && askRounds(S.page) ? '接着讲' : S.page ? '在这一页接着问' : '想到什么就问';
     // 复述合集页上没有可问的；有过复述，顶栏才有「复述」
@@ -3850,8 +3850,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const an = anchorOf(t);
       width = Math.max(width, x + BW);
       html += '<div class="mblock' + (t ? '' : ' mb-root') + (t === S.page ? ' cur' : '') + '" data-t="' + esc(t) + '"' + tagAttr(t) + ' style="left:' + x + 'px;top:' + top + 'px;width:' + BW + 'px">' +
-        '<button type="button" class="mb-h" data-go="' + esc(t) + '" title="' + esc(leafOf(t) ? leafOf(t).q : t ? (an ? an.text : '') : TOPIC.title) + '" style="height:' + HH + 'px"><span>' + esc(leafOf(t) ? (LEAVES().indexOf(leafOf(t)) + 1) + '. ' + plain(leafOf(t).q) : t ? '「' + plain(an ? an.text : '') + '」' : TOPIC.title) + '</span></button>' +
-        qs.map((q) => '<button type="button" class="mb-q" data-go="' + esc(t) + '" data-qa="' + esc(q.id) + '" title="' + esc(q.q) + '" style="height:' + RH + 'px"><span>' + esc(q.q) + '</span></button>').join('') + '</div>';
+        '<button type="button" class="mb-h" data-go="' + esc(t) + '" title="' + esc(leafOf(t) ? leafOf(t).q : t ? (an ? an.text : '') : TOPIC.title) + '" style="height:' + HH + 'px"><span>' + mathText(leafOf(t) ? (LEAVES().indexOf(leafOf(t)) + 1) + '. ' + plain(leafOf(t).q) : t ? '「' + plain(an ? an.text : '') + '」' : TOPIC.title) + '</span></button>' +
+        qs.map((q) => '<button type="button" class="mb-q" data-go="' + esc(t) + '" data-qa="' + esc(q.id) + '" title="' + esc(q.q) + '" style="height:' + RH + 'px"><span>' + mathText(q.q) + '</span></button>').join('') + '</div>';
       if (t && headOf(t)) html += cpickHTML(t, 'mcpick').replace('<button ', '<button style="left:' + (x + BW - 29) + 'px;top:' + (top + (HH - 24) / 2) + 'px" ');
       let cursor = top;
       qs.forEach((q, i) => {
@@ -3870,7 +3870,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           const kt = Math.max(cursor, mid - off);
           let bottom;
           if (k.mark) {
-            html += '<button type="button" class="mn mmark" data-go="' + esc(t) + '" data-qa="' + esc(q.id) + '" data-mark="' + k.i + '" data-in="' + k.w + '" title="' + esc(k.mark.text) + '" style="left:' + kx + 'px;top:' + kt + 'px;width:' + MW + 'px;height:' + MH + 'px"><span>' + esc(short(k.mark.text, 40)) + '</span></button>';
+            html += '<button type="button" class="mn mmark" data-go="' + esc(t) + '" data-qa="' + esc(q.id) + '" data-mark="' + k.i + '" data-in="' + k.w + '" title="' + esc(k.mark.text) + '" style="left:' + kx + 'px;top:' + kt + 'px;width:' + MW + 'px;height:' + MH + 'px"><span>' + mathText(short(k.mark.text, 40)) + '</span></button>';
             width = Math.max(width, kx + MW);
             bottom = kt + MH;
           } else bottom = block(k.t, d + 1, kt);
@@ -4066,12 +4066,30 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     return r.toString().length;
   }
   function locate(full, m) {
+    if (!m || typeof m.text !== 'string' || !m.text) return null;
     let a = m.start;
     let b = m.end;
     if (plain(full.slice(a, b)) !== plain(m.text)) {
       a = full.indexOf(m.text);
-      if (a < 0) return null;
-      b = a + m.text.length;
+      if (a >= 0) return [a, a + m.text.length];
+      // 兼容历史含原始 $...$ / \(...\) 定界符的 qmarks：先按当前 KaTeX 渲染后的纯文本匹配，再尝试剥离定界符兜底
+      if (/\$|\\\(|\\\[/.test(m.text)) {
+        try {
+          const tmp = document.createElement('span');
+          tmp.innerHTML = mathText(m.text);
+          const rendered = tmp.textContent || '';
+          if (rendered && rendered !== m.text) {
+            a = full.indexOf(rendered);
+            if (a >= 0) return [a, a + rendered.length];
+          }
+          const stripped = m.text.replace(/\$\$?|\\\(|\\\)|\\\[|\\\]/g, '');
+          if (stripped && stripped !== m.text) {
+            a = full.indexOf(stripped);
+            if (a >= 0) return [a, a + stripped.length];
+          }
+        } catch { /* 安全跳过 */ }
+      }
+      return null;
     }
     return [a, b];
   }
