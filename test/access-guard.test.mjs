@@ -787,6 +787,96 @@ test('同时来一批注册也只收 10 个，挤不掉刚注册的那个', asyn
   assert.equal((await s.send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ client_id: first.client_id, redirect_uri })))).code, 200);
 });
 
+test('动态注册按来源 IP 隔离限流：单个 IP 触发 429 不影响其他 IP 注册', async (t) => {
+  const s = await start(t, { VIBE_LEARNING_PASSWORD_HASH: HASH, VIBE_LEARNING_PUBLIC_HOST: 'learn.example.com' });
+  const redirect_uri = 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-legit-client';
+  const body = JSON.stringify({ redirect_uris: [redirect_uri] });
+  const reg = (headers = {}) => s.send('POST', '/_oauth/register', { 'Content-Type': 'application/json', ...headers }, body);
+
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await reg({ 'CF-Connecting-IP': '198.51.100.10', 'X-Forwarded-For': '198.51.100.10' })).code, 201, `第 ${i + 1} 次应成功`);
+  }
+  const blocked = await reg({ 'CF-Connecting-IP': '198.51.100.10', 'X-Forwarded-For': '198.51.100.10' });
+  assert.equal(blocked.code, 429);
+  assert.deepEqual(JSON.parse(blocked.body), { error: 'slow_down' });
+
+  const otherCf = await reg({ 'CF-Connecting-IP': '203.0.113.50', 'X-Forwarded-For': '203.0.113.50' });
+  assert.equal(otherCf.code, 201, '不同 CF-Connecting-IP 不受单 IP 限流影响');
+
+  const otherXff = await reg({ 'X-Forwarded-For': '192.0.2.77, 10.0.0.1' });
+  assert.equal(otherXff.code, 201, '不同 X-Forwarded-For 不受单 IP 限流影响');
+
+  const direct = await reg();
+  assert.equal(direct.code, 201, '无代理头时回退到 socket.remoteAddress 且不受其他 IP 影响');
+});
+
+test('动态注册按来源 IP 隔离待授权记录：单 IP 刷注册不驱逐他人待授权客户端，兼容旧格式记录', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-guard-'));
+  fs.writeFileSync(path.join(root, 'password-hash'), HASH);
+  const port = await freePort();
+  const access = createAccess({ root, port, here: REPO, agentKind: () => 'claude', json: (res, code, v) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); } });
+  const server = access.createServer({ around: (req, res, run) => run(), mcp: (req, res) => { res.writeHead(200); res.end('{}'); }, app: () => {}, page: () => {} });
+  await new Promise((r) => server.listen(port, '127.0.0.1', r));
+  const real = Date.now;
+  let skip = 0;
+  Date.now = () => real() + skip;
+  t.after(() => { Date.now = real; server.close(); server.closeAllConnections?.(); fs.rmSync(root, { recursive: true, force: true }); });
+  const send = async (method, url, headers, body) => { const r = await fetch(`http://127.0.0.1:${port}${url}`, { method, headers, body, redirect: 'manual' }); return { code: r.status, headers: Object.fromEntries(r.headers), body: await r.text() }; };
+
+  const redirect_uri = 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-legit-client';
+  const file = path.join(root, 'mcp-clients.json');
+  const legacyId = 'vl-dcr-legacyClient1234';
+  fs.writeFileSync(file, JSON.stringify({ clients: [{ id: legacyId, redirects: [redirect_uri], at: Date.now() - 1000 }] }));
+
+  const reg = (headers = {}) => send('POST', '/_oauth/register', { 'Content-Type': 'application/json', ...headers }, JSON.stringify({ redirect_uris: [redirect_uri], token_endpoint_auth_method: 'client_secret_post' }));
+
+  const legit = JSON.parse((await reg({ 'CF-Connecting-IP': '203.0.113.50' })).body);
+  const authed = JSON.parse((await reg({ 'CF-Connecting-IP': '192.0.2.88' })).body);
+  const ac = claude({ send, origin: `http://127.0.0.1:${port}` }, { client_id: authed.client_id, redirect_uri }, { client_secret: authed.client_secret });
+  const tokens = await ac.connect();
+  assert.equal(await ac.works(tokens.access_token), 200);
+
+  // 单个攻击来源跨多个 60 秒窗口持续注册 25 次，超过旧全局上限 20 与单 IP 待授权上限 10
+  const attackerIds = [];
+  for (let round = 0; round < 3; round++) {
+    const count = round < 2 ? 10 : 5;
+    for (let i = 0; i < count; i++) {
+      skip += 10;
+      const r = await reg({ 'CF-Connecting-IP': '198.51.100.10' });
+      assert.equal(r.code, 201);
+      attackerIds.push(JSON.parse(r.body).client_id);
+    }
+    skip += 61 * 1000;
+  }
+
+  const rawFile = fs.readFileSync(file, 'utf8');
+  assert.ok(!rawFile.includes('198.51.100.10') && !rawFile.includes('203.0.113.50'), '来源 IP 以哈希形式存放');
+  const storedIds = JSON.parse(rawFile).clients.map((c) => c.id);
+  const keptAttacker = attackerIds.filter((id) => storedIds.includes(id));
+  assert.equal(keptAttacker.length, 10, '单 IP 最多保留 10 条未授权记录');
+  assert.deepEqual(keptAttacker, attackerIds.slice(-10), '只淘汰同 IP 最早的未授权记录');
+
+  assert.equal((await send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ client_id: legit.client_id, redirect_uri })))).code, 200, '其他 IP 的待授权客户端不应被驱逐');
+  assert.equal((await send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ client_id: legacyId, redirect_uri })))).code, 200, '兼容无来源 IP 字段的旧格式记录');
+  assert.equal((await send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ client_id: authed.client_id, redirect_uri })))).code, 200, '已换取令牌的客户端不受影响');
+
+  // 超过待授权过期时间后，未授权记录失效，但已换取令牌的客户端和无过期字段的旧记录仍可用
+  skip += 25 * 3600 * 1000;
+  assert.equal((await send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ client_id: legit.client_id, redirect_uri })))).code, 400, '过期的待授权客户端不再接受授权');
+  assert.equal((await send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ client_id: authed.client_id, redirect_uri })))).code, 200, '已换取令牌的客户端不过期');
+  assert.equal((await send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ client_id: legacyId, redirect_uri })))).code, 200, '旧格式记录向后兼容');
+  assert.equal((await reg({ 'CF-Connecting-IP': '203.0.113.51' })).code, 201);
+  const afterPurge = JSON.parse(fs.readFileSync(file, 'utf8')).clients.map((c) => c.id);
+  assert.ok(!afterPurge.includes(legit.client_id), '新注册时自动清理已过期的待授权记录');
+  assert.ok(afterPurge.includes(authed.client_id), '清理过期记录时不删除已换取令牌的客户端');
+
+  // 作废以后，应用还拿原来的 Client ID 回来重连
+  fs.writeFileSync(path.join(root, 'mcp-grants.json'), JSON.stringify({ grants: [] }));
+  assert.equal((await reg({ 'CF-Connecting-IP': '203.0.113.52' })).code, 201);
+  assert.equal(await ac.works((await ac.connect()).access_token), 200, '连过的客户端作废后隔几天还能重连');
+});
+
+
 test('动态增删 password-hash 与不可读时，安全头与画像页 gate 字段即时生效，且热路径不调 fs.existsSync', async (t) => {
   const s = await start(t, { VIBE_LEARNING_FRAME_ANCESTORS: 'https://embed.example' });
   const pw = path.join(s.root, 'password-hash');
