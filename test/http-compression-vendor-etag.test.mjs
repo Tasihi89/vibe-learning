@@ -185,19 +185,32 @@ test('HTML 页面（学习页、首页、画像页）按 Accept-Encoding 协商�
     assert.equal(plain.headers['cache-control'], 'no-store');
     assert.match(plain.headers['content-security-policy'], /nonce-[^']+/);
 
+    const stripDynamic = (html, expectedEnc) => {
+      let out = stripNonce(html);
+      if (route === '/' || route === '/_profile/') {
+        const m = out.match(/"etag":"\\"(.*?)\\""/);
+        assert.ok(m, `${route} SSR HTML should embed variant etag`);
+        if (expectedEnc) {
+          assert.ok(m[1].endsWith(`-${expectedEnc}`), `${route} ${expectedEnc} SSR etag should end with -${expectedEnc}: ${m[1]}`);
+          out = out.replace(m[0], `"etag":"\\"${m[1].slice(0, -(expectedEnc.length + 1))}\\""`);
+        }
+      }
+      return out;
+    };
+
     const br = await sendRaw(s.port, 'GET', route, { 'Accept-Encoding': 'br, gzip' });
     assert.equal(br.status, 200);
     assert.equal(br.headers['content-encoding'], 'br', `${route} prefers br`);
     assert.equal(br.headers.vary, 'Accept-Encoding');
     assert.equal(Number(br.headers['content-length']), br.raw.length);
-    assert.equal(stripNonce(decodeBody(br).toString('utf8')), stripNonce(plain.raw.toString('utf8')), `${route} br body parity`);
+    assert.equal(stripDynamic(decodeBody(br).toString('utf8'), 'br'), stripDynamic(plain.raw.toString('utf8'), ''), `${route} br body parity`);
 
     const gz = await sendRaw(s.port, 'GET', route, { 'Accept-Encoding': 'gzip' });
     assert.equal(gz.status, 200);
     assert.equal(gz.headers['content-encoding'], 'gzip', `${route} falls back to gzip`);
     assert.equal(gz.headers.vary, 'Accept-Encoding');
     assert.equal(Number(gz.headers['content-length']), gz.raw.length);
-    assert.equal(stripNonce(decodeBody(gz).toString('utf8')), stripNonce(plain.raw.toString('utf8')), `${route} gzip body parity`);
+    assert.equal(stripDynamic(decodeBody(gz).toString('utf8'), 'gzip'), stripDynamic(plain.raw.toString('utf8'), ''), `${route} gzip body parity`);
 
     const brDisabled = await sendRaw(s.port, 'GET', route, { 'Accept-Encoding': 'br;q=0, gzip;q=1' });
     assert.equal(brDisabled.headers['content-encoding'], 'gzip', `${route} respects br;q=0`);
