@@ -2,4 +2,11 @@
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
-exec bash "$ROOT/scripts/check-syntax.sh"
+bash "$ROOT/scripts/check-syntax.sh"
+
+cd "$ROOT"
+if [ -d node_modules/eslint ]; then
+  npm run --silent lint:code
+else
+  echo "warning: 没装 ESLint，这次没查代码问题；先运行 npm ci。CI 会照样查" >&2
+fi

@@ -13,11 +13,16 @@
     "setup": "node setup.mjs",
     "check": "node check.mjs",
     "lint": "bash scripts/check-syntax.sh",
+    "lint:code": "eslint \"*.mjs\"",
     "hooks:install": "git config core.hooksPath .githooks",
     "test": "node --test --import ./scripts/unique-test-ports.mjs"
   },
   "engines": { "node": ">=18" },
   "optionalDependencies": {
     "@sentry/node-core": "^10.78.2"
+  },
+  "devDependencies": {
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
   }
 }
