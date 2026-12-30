@@ -1,0 +1,102 @@
+# 离线 CI：不连任何模型、不用任何密钥。每个 PR、每次合入 main、手动触发及发布工作流复用都跑。
+# 见 docs/ci.md。
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  # 每一份占一台机器，同时跑。--test-shard 由 node 按文件名顺序轮流分，每个测试文件恰好在一份里
+  part:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: tests 1/5, run: npm test -- --test-shard=1/5 }
+          - { name: tests 2/5, run: npm test -- --test-shard=2/5 }
+          - { name: tests 3/5, run: npm test -- --test-shard=3/5 }
+          - { name: tests 4/5, run: npm test -- --test-shard=4/5 }
+          - { name: tests 5/5, run: npm test -- --test-shard=5/5 }
+          - name: syntax and layout
+            run: |
+              bash scripts/check-syntax.sh
+              npm run lint:code
+              node check.mjs test/fixtures/ci-sample
+              VL_CHECK_SKIP_SVG_AUTOFIT=1 node check.mjs test/fixtures/ci-sample
+          - name: eval dry-run
+            run: node eval/visual-eval.mjs --dry-run --limit 2 --out eval-out
+    env:
+      CHROME: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # package.json engines 是 >=18；测试和评测脚本用到全局 WebSocket，要 Node 22（线上也是 22）
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Cache CJK fonts
+        id: cjk-fonts-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/fonts/noto-cjk
+          key: ${{ runner.os }}-fonts-noto-cjk-v1
+
+      # 页面排版检查要中文字体；Ubuntu 24.04 默认不让普通用户建 user namespace，Chrome 的沙箱会起不来
+      - name: Chrome + CJK fonts
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          if [ "${{ steps.cjk-fonts-cache.outputs.cache-hit }}" != "true" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq fonts-noto-cjk > /dev/null
+            mkdir -p ~/.local/share/fonts/noto-cjk
+            dpkg -L fonts-noto-cjk | grep -E '\.(ttc|ttf|otf)$' | xargs -r -I{} cp -L {} ~/.local/share/fonts/noto-cjk/
+          else
+            fc-cache -f ~/.local/share/fonts/noto-cjk
+          fi
+          "$CHROME" --version
+
+      - name: ${{ matrix.name }}
+        run: ${{ matrix.run }}
+
+      - name: Upload dry-run output
+        if: always() && matrix.name == 'eval dry-run'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-dry-run
+          path: eval-out/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # 总结果。stitch-auto-merge.yml 只认 `test` 这个名字，所以上面每一份都要在 needs 里：
+  # 有一份没成功，这里就是失败，不能是跳过。整次运行被取消时它也跟着取消，和以前一样
+  test:
+    needs: [part]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: All parts passed
+        run: |
+          echo "part: ${{ needs.part.result }}"
+          [ "${{ needs.part.result }}" = success ]

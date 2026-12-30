@@ -1,0 +1,99 @@
+# main 上测过的提交自动上线。流程、装法、怎么停见 docs/deploy.md。
+# 安全：连服务器的钥匙只在 environment「production」里，那里只许 main 使用；钥匙在服务器上只能运行上线脚本。
+# 用的都是 main 上的这份文件，PR 改不了它。日志是公开的，别在这里打印服务器地址和页面内容。
+name: deploy
+
+on:
+  workflow_run: # 人合进 main 的：等 ci 在 main 上跑绿
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch: # Stitch 自动合的：由 stitch-auto-merge 启动，机器人推的提交不会触发 ci
+
+permissions: {}
+
+# 一次只上一个。排队时只留最新的一个，而且总是取 main 最新的提交，连着合几个也不会漏
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # 仓库变量 VL_DEPLOY 是总开关：不是 on 就什么也不做
+    if: >-
+      vars.VL_DEPLOY == 'on' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30 # 有回答在写时，脚本最多等 10 分钟
+    environment: production
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Only a commit that passed test
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          ok="$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=test&filter=latest" \
+            --jq '[.check_runs[] | select(.app.slug == "github-actions" and .conclusion == "success")] | length')"
+          if [ "$ok" = 0 ]; then echo "main 最新的提交还没测过，等它的 ci 跑绿再上线"; exit 0; fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.pick.outputs.sha
+        with:
+          node-version: 22
+
+      # 依赖在这里装好一起送过去：服务器内存小，不在上面跑 npm
+      - name: Pack
+        if: steps.pick.outputs.sha
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/app"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/app"
+          (cd "$RUNNER_TEMP/app" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
+          tar -czf "$RUNNER_TEMP/app.tar.gz" -C "$RUNNER_TEMP/app" .
+
+      - name: Deploy
+        if: steps.pick.outputs.sha
+        env:
+          SHA: ${{ steps.pick.outputs.sha }}
+          TARGET: ${{ secrets.VL_DEPLOY_TARGET }}
+          KEY: ${{ secrets.VL_DEPLOY_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VL_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          trap 'rm -f "$RUNNER_TEMP/key"' EXIT
+          ssh -i "$RUNNER_TEMP/key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" \
+            -o ServerAliveInterval=15 -o LogLevel=ERROR \
+            "$TARGET" "$SHA" < "$RUNNER_TEMP/app.tar.gz"
+
+  # 机器人启动的流程失败了，GitHub 不会给人发邮件，所以在提交上留言提醒仓库主人
+  notify:
+    needs: deploy
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # 在提交上留言要这个权限；这个 job 没有钥匙，也不检出代码
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/comments" --silent \
+            -f body="@$GITHUB_REPOSITORY_OWNER 自动上线没成功。看这次运行的最后几行，里面写了网站现在是不是正常：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

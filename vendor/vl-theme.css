@@ -1,0 +1,108 @@
+/* Vibe Learning 共享主题令牌：浅色与深色模式，满足 WCAG 2.2 SC 1.4.3 与 SC 1.4.11 */
+:root {
+  color-scheme: light dark;
+  --paper: #F2F4F7;
+  --sheet: #FFFFFF;
+  --ink: #16202B;
+  --ink-2: #465363;
+  --ink-3: #606A78;
+  --rule: #DCE1E7;
+  --rule-ui: #7C8796;
+  --border-interactive-hover: #596AD2;
+  --border-interactive-active: #3B51CC;
+  --swatch-edge-mix: 85%;
+  --accent: #2E44C6;
+  --accent-ink: #FFFFFF;
+  --accent-soft: #E8EBFB;
+  --marker: #FFE07A;
+  --marker-ink: #352A00;
+  --sel: rgba(46, 68, 198, .18);
+  --ok: #1C7A51;
+  --ok-soft: #DDF1E6;
+  --err: #B3261E;
+  --code-bg: #EDF0F4;
+  --r-contains: #2E44C6;
+  --r-isa: #6B4FBB;
+  --r-needs: #0F7B8A;
+  --r-causes: #B4590A;
+  --r-contrast: #B3261E;
+  --r-extends: #1C7A51;
+  --r-example: #606A78;
+  --shadow: 0 1px 2px rgba(22, 32, 43, .05), 0 8px 28px rgba(22, 32, 43, .07);
+  --f-display: "Noto Serif SC", "Songti SC", "STSong", serif;
+  --f-body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --r: 10px;
+}
+.vl-theme-btn.vl-theme-btn { display: grid; flex: none; place-items: center; width: 34px; height: 32px; padding: 0; color: var(--ink-2); }
+.vl-theme-btn:hover { color: var(--ink); }
+.vl-theme-btn .to-light { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #0F141A;
+    --sheet: #161C24;
+    --ink: #E3E8EE;
+    --ink-2: #A8B2BE;
+    --ink-3: #95A0AD;
+    --rule: #27303B;
+    --rule-ui: #687584;
+    --border-interactive-hover: #7586EB;
+    --border-interactive-active: #8D9CFF;
+    --swatch-edge-mix: 100%;
+    --accent: #8D9CFF;
+    --accent-ink: #0F141A;
+    --accent-soft: #222A4D;
+    --marker: #D8B43F;
+    --marker-ink: #171200;
+    --sel: rgba(141, 156, 255, .32);
+    --ok: #5BC693;
+    --ok-soft: #163126;
+    --err: #F2867C;
+    --code-bg: #1C242E;
+    --r-contains: #8D9CFF;
+    --r-isa: #B9A4F5;
+    --r-needs: #5CC3D1;
+    --r-causes: #F0A35E;
+    --r-contrast: #F2867C;
+    --r-extends: #5BC693;
+    --r-example: #9AA4B0;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 28px rgba(0, 0, 0, .35);
+  }
+  :root:not([data-theme="light"]) .vl-theme-btn .to-light { display: block; }
+  :root:not([data-theme="light"]) .vl-theme-btn .to-dark { display: none; }
+}
+/* 手动选了暗色：令牌和上面那份必须一样，test/theme-toggle.test.mjs 守着 */
+:root[data-theme="dark"] {
+  --paper: #0F141A;
+  --sheet: #161C24;
+  --ink: #E3E8EE;
+  --ink-2: #A8B2BE;
+  --ink-3: #95A0AD;
+  --rule: #27303B;
+  --rule-ui: #687584;
+  --border-interactive-hover: #7586EB;
+  --border-interactive-active: #8D9CFF;
+  --swatch-edge-mix: 100%;
+  --accent: #8D9CFF;
+  --accent-ink: #0F141A;
+  --accent-soft: #222A4D;
+  --marker: #D8B43F;
+  --marker-ink: #171200;
+  --sel: rgba(141, 156, 255, .32);
+  --ok: #5BC693;
+  --ok-soft: #163126;
+  --err: #F2867C;
+  --code-bg: #1C242E;
+  --r-contains: #8D9CFF;
+  --r-isa: #B9A4F5;
+  --r-needs: #5CC3D1;
+  --r-causes: #F0A35E;
+  --r-contrast: #F2867C;
+  --r-extends: #5BC693;
+  --r-example: #9AA4B0;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 28px rgba(0, 0, 0, .35);
+}
+:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] .vl-theme-btn .to-light { display: block; }
+:root[data-theme="dark"] .vl-theme-btn .to-dark { display: none; }

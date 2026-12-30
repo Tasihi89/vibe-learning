@@ -1,0 +1,97 @@
+# 按 v* 标签触发：先复用离线 CI 门禁（verify），再以只读权限打包（build），最后在独立发布阶段（publish）发布 GitHub Release 并签发构建溯源证明。
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  build:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build release archives and SHA256SUMS.txt
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          STAGE="$(mktemp -d)"
+          ROOT="$STAGE/vibe-learning-${TAG}"
+          OUT="dist-release"
+          mkdir -p "$ROOT" "$OUT"
+          rsync -a --exclude .git --exclude local --exclude "$OUT" ./ "$ROOT/"
+          tar -czf "$OUT/vibe-learning-${TAG}.tar.gz" -C "$STAGE" "vibe-learning-${TAG}"
+          (cd "$STAGE" && zip -qr "$GITHUB_WORKSPACE/$OUT/vibe-learning-${TAG}.zip" "vibe-learning-${TAG}")
+          (cd "$OUT" && sha256sum "vibe-learning-${TAG}.tar.gz" "vibe-learning-${TAG}.zip" > SHA256SUMS.txt)
+          cat "$OUT/SHA256SUMS.txt"
+          rm -rf "$STAGE"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-archives-${{ github.ref_name }}
+          path: |
+            dist-release/vibe-learning-${{ github.ref_name }}.tar.gz
+            dist-release/vibe-learning-${{ github.ref_name }}.zip
+            dist-release/SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-archives-${{ github.ref_name }}
+          path: dist-release
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "dist-release/vibe-learning-${TAG}.tar.gz" \
+              "dist-release/vibe-learning-${TAG}.zip" \
+              "dist-release/SHA256SUMS.txt" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "dist-release/vibe-learning-${TAG}.tar.gz" \
+              "dist-release/vibe-learning-${TAG}.zip" \
+              "dist-release/SHA256SUMS.txt" \
+              --title "$TAG" \
+              --generate-notes
+          fi
+
+      - name: Generate artifact attestations
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist-release/vibe-learning-${{ github.ref_name }}.tar.gz
+            dist-release/vibe-learning-${{ github.ref_name }}.zip
+            dist-release/SHA256SUMS.txt

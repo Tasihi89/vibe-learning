@@ -5,13 +5,24 @@
   "type": "module",
   "private": true,
   "license": "MIT",
-  "repository": { "type": "git", "url": "https://github.com/Tasihi89/vibe-learning.git" },
+  "repository": { "type": "git", "url": "https://github.com/afterexam/vibe-learning.git" },
   "bin": { "vibe-learning": "serve.mjs" },
   "scripts": {
     "start": "node serve.mjs",
     "stop": "node serve.mjs stop",
     "setup": "node setup.mjs",
-    "check": "node check.mjs"
+    "check": "node check.mjs",
+    "lint": "bash scripts/check-syntax.sh",
+    "lint:code": "eslint \"*.mjs\"",
+    "hooks:install": "git config core.hooksPath .githooks",
+    "test": "node --test --import ./scripts/unique-test-ports.mjs"
   },
-  "engines": { "node": ">=18" }
+  "engines": { "node": ">=18" },
+  "optionalDependencies": {
+    "@sentry/node-core": "^10.78.2"
+  },
+  "devDependencies": {
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
+  }
 }
