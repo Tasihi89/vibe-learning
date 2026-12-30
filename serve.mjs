@@ -1801,7 +1801,7 @@ async function dreamAskRun(end, dir, prompt, mode, check, label, tools = 'none',
     DREAM_LOG(label, mode, '第 ' + (k + 1) + ' 次不能用：', bad, r.error ? String(r.message || '').slice(0, 160) : '输出 ' + String(r.text || '').length + ' 字');
     if (timedOut) report('做梦超时', { level: 'error', tags: { phase, mode, model: r.model, error_code: 'timeout' }, extra: { slug: dir === ROOT ? '' : path.basename(dir), attempt: k + 1, timeout_ms: DREAM.runMs, duration_ms: Date.now() - t0, output_chars: String(r.text || '').length }, fingerprint: ['dream-timeout', phase, mode] });
     else if (!r.error) report('做梦输出不能用：' + String(bad).slice(0, 60), { level: 'warning', tags: { phase, mode, model: r.model, error_code: out ? 'check_failed' : 'no_json' }, extra: { slug: dir === ROOT ? '' : path.basename(dir), attempt: k + 1, max_attempts: 2, check: bad, output_chars: String(r.text || '').length, json_keys: out ? Object.keys(out).join(',').slice(0, 200) : '' }, fingerprint: ['dream-format', phase, mode, out ? 'check_failed' : 'no_json'] });
-    if (r.error === 'cancelled' || r.error === 'no_cli') break;
+    if (r.error === 'cancelled' || r.error === 'no_cli' || r.error === 'no_cli_api') break;
   }
   end(why === 'cancelled' ? 'cancelled' : 'failed', { attempts: tries, error_code: why });
   report('做梦放弃（' + label.split(' ')[0] + '），' + otherwise, { level: 'error', tags: { phase: dir === ROOT ? 'dream_global' : 'dream_topic', mode, error_code: 'gave_up' }, extra: { slug: dir === ROOT ? '' : path.basename(dir), last_check: last, prompt_chars: prompt.length }, fingerprint: ['dream-gave-up', (dir === ROOT ? 'global' : 'topic') + (label.includes('压缩') ? '-squeeze' : ''), mode] });
@@ -4152,7 +4152,13 @@ function noteUsage(diag, u) {
 }
 function startAgent(opts) {
   const k = agentKind();
-  return k === 'app' ? startApp(opts) : k === 'agy' ? startAgy(opts) : k === 'openai' ? (validMode(opts.mode) === 'balanced' ? startWajo(opts) : startOpenAI(opts)) : startClaude(opts);
+  return k === 'app' ? startApp(opts) : k === 'agy' ? startAgy(opts) : k === 'openai' ? startApi(opts) : startClaude(opts);
+}
+// 接口出的错另用一套代号（同 agy），免得页面叫人去登录 Claude Code
+const API_ERRORS = ['no_cli', 'session_expired', 'rate_limited', 'network'];
+function startApi(opts) {
+  const run = validMode(opts.mode) === 'balanced' ? startWajo(opts) : startOpenAI(opts);
+  return { ...run, done: run.done.then((r) => (API_ERRORS.includes(r.error) ? { ...r, error: r.error + '_api' } : r)) };
 }
 function startClaude({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
   const child = spawnClaude({ cwd, tools, model: CLAUDE_MODEL, effort: CLAUDE_EFFORT, system: SYSTEM });
@@ -4297,7 +4303,7 @@ async function appRoute(req, res) {
 function openaiConf(mode) {
   if (mode === 'fast') {
     return {
-      base: 'https://aibqh.tech/llm/v1',
+      base: String(process.env.VIBE_LEARNING_FAST_BASE || 'https://aibqh.tech/llm/v1').replace(/\/+$/, ''),
       model: 'free-pool',
       key: String(process.env.VIBE_LEARNING_FAST_KEY || ''),
     };
@@ -4381,7 +4387,7 @@ async function availableModesAsync() {
 }
 // 均衡模式：Wajo 的 Fo（mcp.api.wajo.ai/mcp，X-API-Key: wak_…）。key 放环境变量 VIBE_LEARNING_WAJO_KEY，
 // 或数据目录里的 wajo-key 文件（随时放进去就生效，不用重启）。绝不发给前端。
-const WAJO_URL = 'https://mcp.api.wajo.ai/mcp';
+const WAJO_URL = process.env.VIBE_LEARNING_WAJO_URL || 'https://mcp.api.wajo.ai/mcp';
 const FO_AGENT = '803df601-94a8-4935-91a5-e1a1efa2cb0d';
 function wajoKey() {
   if (process.env.VIBE_LEARNING_WAJO_KEY) return String(process.env.VIBE_LEARNING_WAJO_KEY).trim();
