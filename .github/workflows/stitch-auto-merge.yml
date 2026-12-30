@@ -64,6 +64,7 @@ jobs:
               /^scripts\//, /^install\.(sh|ps1)$/, /^setup\.mjs$/, /^mac\//,
               /^(plugin|mcp_config)\.json$/, /^(AGENTS|CLAUDE|SKILL)\.md$/,
               /^vendor\/(?!vl-)/, // 第三方库；vl- 开头的是自己写的
+              /^eslint[.-]/, /^eval\//, // 检查自己的规则：放开了，就能改松规则让自己通过
               // 登录、AI 能用哪些工具、能动哪些文件。serve.mjs 等别的服务端代码不拦：绕不过这两个文件，下面几个测试守着
               /^(access|permissions)\.mjs$/,
               /^test\/(access-guard|login-async-scrypt|logout-csrf|source-dirs|files-realpath)\.test\.mjs$/,

@@ -1397,6 +1397,9 @@ async function main() {
     const bad = checkDryRunGate(results, baseline);
     if (bad.length) { console.error('dry-run 没走通：' + redact(bad.join('，'))); process.exit(1); }
   }
+  // 有题没答出来就是没测全，不能算通过：自动合并认这个结果
+  const missed = results.filter((r) => !r.answered).map((r) => r.id);
+  if (!DRY && missed.length) { console.error('没答出来：' + missed.join('，')); process.exit(1); }
   process.exit(0);
 }
 
