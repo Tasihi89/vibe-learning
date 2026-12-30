@@ -711,7 +711,7 @@
                   segs.push({
                     node,
                     el: styleEl,
-                    isText: styleEl === t,
+                    isText: true,
                     isSpaceOnly: true,
                     hasExplicitX: false,
                     hasExplicitY: false,
@@ -732,7 +732,7 @@
               segs.push({
                 node,
                 el: styleEl,
-                isText: styleEl === t,
+                isText: true,
                 isSpaceOnly: false,
                 hasExplicitX: pos ? pos.hasExplicitX : false,
                 hasExplicitY: pos ? pos.hasExplicitY : false,
@@ -916,7 +916,23 @@
           const seg = chunk.segs[si];
           const isStarter = si === 0;
           if (seg.isText) {
-            if (isStarter && (chunk.x !== bx || chunk.y !== by)) {
+            if (seg.el && seg.el !== t) {
+              const sp = seg.el.cloneNode(false);
+              sp.removeAttribute('id');
+              if (isStarter) {
+                sp.setAttribute('x', chunk.x);
+                sp.setAttribute('y', chunk.y);
+                sp.removeAttribute('dx');
+                sp.removeAttribute('dy');
+              } else {
+                sp.removeAttribute('x');
+                sp.removeAttribute('y');
+                sp.removeAttribute('dx');
+                sp.removeAttribute('dy');
+              }
+              sp.textContent = seg.raw;
+              bucket.appendChild(sp);
+            } else if (isStarter && (chunk.x !== bx || chunk.y !== by)) {
               const sp = document.createElementNS(SVG_NS, 'tspan');
               sp.setAttribute('x', chunk.x);
               sp.setAttribute('y', chunk.y);
@@ -926,7 +942,7 @@
               bucket.appendChild(document.createTextNode(seg.raw));
             }
           } else {
-            if (isStarter) {
+            if (isStarter && seg.node && seg.node.nodeType === 1) {
               seg.node.setAttribute('x', chunk.x);
               seg.node.setAttribute('y', chunk.y);
               seg.node.removeAttribute('dx');

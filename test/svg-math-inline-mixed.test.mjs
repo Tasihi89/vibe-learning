@@ -478,3 +478,179 @@ test('Mixed inline math lines preserve theme colors across light/dark switches, 
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('Nested tspan leading Text nodes preserve outer styles without throwing TypeError or aborting subsequent SVGs in enhanceDrawingsBatch', { skip: !CHROME }, async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-math-nested-tspan-'));
+  try {
+    const qas = [
+      {
+        id: 'qa-nested-tspan-1',
+        at: 'Thu 2026-01-01 8:00 AM CST (UTC+08:00)',
+        q: '嵌套 tspan 前导文本与外层样式保留回归',
+        blocks: [
+          {
+            t: 'view',
+            kind: 'draw',
+            title: '含嵌套 tspan 公式的图',
+            alt: '外层带样式与前导文本、内层带显式坐标的公式 tspan',
+            svg: `<svg viewBox="0 0 640 260">
+              <rect x="16" y="16" width="608" height="228" rx="10" style="fill:var(--sheet);stroke:var(--rule)"/>
+              <text class="nested-leading" x="40" y="64" font-size="16">
+                <tspan id="outer-lead" class="outer-styled" style="fill:var(--accent)" font-weight="bold" dx="4" dy="2">前导说明：<tspan x="40" y="102">$E = mc^2$</tspan></tspan>
+              </text>
+              <text class="nested-after-math" x="40" y="150" font-size="15">
+                <tspan x="40" y="150">$a^2 + b^2 = c^2$</tspan>
+                <tspan id="outer-post" class="post-styled" style="fill:var(--ok)" font-weight="bold" x="40" y="192" dx="3" dy="1"><tspan class="post-head">后续段</tspan> <tspan class="post-mid">中段</tspan> 尾部说明：<tspan x="40" y="226">$x + y = z$</tspan></tspan>
+              </text>
+            </svg>`,
+          },
+          {
+            t: 'view',
+            kind: 'draw',
+            title: '同批次第二张常规公式图',
+            alt: '验证同批次后续 SVG 仍正常完成 KaTeX 渲染',
+            svg: `<svg viewBox="0 0 640 140">
+              <rect x="16" y="16" width="608" height="108" rx="10" style="fill:var(--sheet);stroke:var(--rule)"/>
+              <text class="second-svg-math" x="320" y="76" text-anchor="middle" font-size="18">$F = ma$</text>
+            </svg>`,
+          },
+        ],
+      },
+    ];
+    const file = buildHtml(tmpRoot, qas);
+    // Inject early error collector so any uncaught TypeError during initial enhanceDrawingsBatch is captured
+    const rawHtml = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(
+      file,
+      rawHtml.replace(
+        '<script>',
+        '<script>window.__vlPageErrors = []; window.addEventListener("error", (e) => window.__vlPageErrors.push(String(e.message || e.error || e)));</script>\n<script>',
+      ),
+    );
+
+    await withCdpPage(pathToFileURL(file).href, { width: 1280, height: 900 }, async ({ ev }) => {
+      const res = await ev(`(() => {
+        const svgs = [...document.querySelectorAll('.dw > svg')];
+        const svg1 = svgs[0];
+        const svg2 = svgs[1];
+
+        const leadText = svg1.querySelector('text.nested-leading');
+        const leadTspan = leadText && leadText.querySelector('tspan.outer-styled');
+        const leadFo = svg1.querySelector('foreignObject.vlm-fo.nested-leading');
+
+        const postTexts = [...svg1.querySelectorAll('text.nested-after-math')];
+        const postTspans = postTexts.flatMap((el) => [...el.querySelectorAll('tspan.post-styled')]);
+        const postFos = [...svg1.querySelectorAll('foreignObject.vlm-fo.nested-after-math')];
+
+        const secondFo = svg2 && svg2.querySelector('foreignObject.vlm-fo.second-svg-math');
+
+        const refAccent = (() => {
+          const tmp = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+          tmp.setAttribute('style', 'fill:var(--accent)');
+          svg1.appendChild(tmp);
+          const c = getComputedStyle(tmp).fill;
+          tmp.remove();
+          return c;
+        })();
+
+        // Also invoke enhanceDrawingsBatch directly on a fresh pair of SVGs to guarantee zero TypeError
+        const host = document.createElement('div');
+        host.style.cssText = 'position:fixed;left:-9999px;top:0;width:640px';
+        host.innerHTML = \`
+          <svg class="direct-svg-1" viewBox="0 0 600 160">
+            <text class="direct-nested" x="30" y="50" font-size="16"><tspan id="dup-id" class="direct-outer" style="fill:var(--accent)" font-weight="bold" dx="6" dy="4">标签：<tspan x="30" y="96">$E = mc^2$</tspan></tspan></text>
+          </svg>
+          <svg class="direct-svg-2" viewBox="0 0 600 120">
+            <text class="direct-second" x="300" y="60" text-anchor="middle" font-size="16">$F = ma$</text>
+          </svg>
+        \`;
+        document.body.appendChild(host);
+        let directError = null;
+        try {
+          window.VLSvg.enhanceDrawingsBatch([...host.querySelectorAll('svg')]);
+        } catch (err) {
+          directError = String(err && err.stack ? err.stack : err);
+        }
+        const directOuter = host.querySelector('.direct-svg-1 text.direct-nested tspan.direct-outer');
+        const directFo1 = host.querySelector('.direct-svg-1 foreignObject.vlm-fo .katex');
+        const directFo2 = host.querySelector('.direct-svg-2 foreignObject.vlm-fo .katex');
+        const directResult = {
+          directError,
+          outerText: directOuter ? directOuter.textContent : null,
+          outerHasId: directOuter ? directOuter.hasAttribute('id') : null,
+          outerHasDx: directOuter ? directOuter.hasAttribute('dx') : null,
+          outerHasDy: directOuter ? directOuter.hasAttribute('dy') : null,
+          outerX: directOuter ? directOuter.getAttribute('x') : null,
+          outerY: directOuter ? directOuter.getAttribute('y') : null,
+          outerFontWeight: directOuter ? getComputedStyle(directOuter).fontWeight : null,
+          outerFill: directOuter ? getComputedStyle(directOuter).fill : null,
+          hasFo1Katex: !!directFo1,
+          hasFo2Katex: !!directFo2,
+        };
+        host.remove();
+
+        return {
+          pageErrors: window.__vlPageErrors || [],
+          svgCount: svgs.length,
+          refAccent,
+          leadTextExists: !!leadText,
+          leadTspanText: leadTspan ? leadTspan.textContent : null,
+          leadTspanClass: leadTspan ? leadTspan.getAttribute('class') : null,
+          leadTspanStyle: leadTspan ? leadTspan.getAttribute('style') : null,
+          leadTspanFill: leadTspan ? getComputedStyle(leadTspan).fill : null,
+          leadTspanFontWeight: leadTspan ? getComputedStyle(leadTspan).fontWeight : null,
+          leadTspanHasId: leadTspan ? leadTspan.hasAttribute('id') : null,
+          leadTspanHasDx: leadTspan ? leadTspan.hasAttribute('dx') : null,
+          leadTspanHasDy: leadTspan ? leadTspan.hasAttribute('dy') : null,
+          leadFoHasKatex: Boolean(leadFo && leadFo.querySelector('.katex')),
+          postTextCount: postTexts.length,
+          postTspanTexts: postTspans.map((el) => el.textContent),
+          postTspanAnyHasId: postTspans.some((el) => el.hasAttribute('id')),
+          postTspanAnyHasDx: postTspans.some((el) => el.hasAttribute('dx')),
+          postTspanAnyHasDy: postTspans.some((el) => el.hasAttribute('dy')),
+          postFoKatexCount: postFos.filter((fo) => fo.querySelector('.katex')).length,
+          secondFoHasKatex: Boolean(secondFo && secondFo.querySelector('.katex')),
+          secondSvgHasRawDollar: Boolean(svg2 && [...svg2.querySelectorAll('text')].some((el) => el.textContent.includes('$'))),
+          directResult,
+        };
+      })()`);
+
+      assert.deepEqual(res.pageErrors, [], 'Page load enhanceDrawingsBatch must not throw uncaught errors');
+      assert.equal(res.svgCount, 2, 'Both SVGs should be mounted');
+      assert.equal(res.leadTextExists, true, 'Original <text> hosting leading non-math chunk must remain');
+      assert.equal(res.leadTspanText, '前导说明：', 'Leading text inside nested tspan must be preserved');
+      assert.equal(res.leadTspanClass, 'outer-styled', 'Outer tspan class must be preserved');
+      assert.match(res.leadTspanStyle || '', /var\(--accent\)/, 'Outer tspan inline style must be preserved');
+      assert.equal(res.leadTspanFill, res.refAccent, 'Outer tspan computed fill must match --accent');
+      assert.equal(res.leadTspanFontWeight, '700', 'Outer tspan font-weight must be preserved');
+      assert.equal(res.leadTspanHasId, false, 'Cloned outer tspan must not retain duplicate id');
+      assert.equal(res.leadTspanHasDx, false, 'Starter cloned outer tspan must clear dx');
+      assert.equal(res.leadTspanHasDy, false, 'Starter cloned outer tspan must clear dy');
+      assert.equal(res.leadFoHasKatex, true, 'Inner nested tspan formula must render as KaTeX foreignObject');
+
+      assert.equal(res.postTextCount, 1, 'Post-math non-formula chunk should be hosted in a cloned sibling <text>');
+      assert.ok(res.postTspanTexts.some((txt) => txt.includes('尾部说明：')), 'Post-math nested tspan text must be preserved');
+      assert.equal(res.postTspanAnyHasId, false, 'Post-math cloned tspans must not retain id');
+      assert.equal(res.postTspanAnyHasDx, false, 'Post-math cloned tspans must clear dx');
+      assert.equal(res.postTspanAnyHasDy, false, 'Post-math cloned tspans must clear dy');
+      assert.equal(res.postFoKatexCount, 2, 'Both formulas in nested-after-math text must render as KaTeX');
+
+      assert.equal(res.secondFoHasKatex, true, 'Second SVG $F = ma$ in the same batch must render as KaTeX foreignObject');
+      assert.equal(res.secondSvgHasRawDollar, false, 'Second SVG must not have unrendered raw $ text');
+
+      assert.equal(res.directResult.directError, null, 'Direct enhanceDrawingsBatch call must not throw');
+      assert.equal(res.directResult.outerText, '标签：');
+      assert.equal(res.directResult.outerHasId, false);
+      assert.equal(res.directResult.outerHasDx, false);
+      assert.equal(res.directResult.outerHasDy, false);
+      assert.equal(res.directResult.outerX, '36', 'Starter cloned tspan x should reflect original x + dx (30 + 6)');
+      assert.equal(res.directResult.outerY, '54', 'Starter cloned tspan y should reflect original y + dy (50 + 4)');
+      assert.equal(res.directResult.outerFontWeight, '700');
+      assert.equal(res.directResult.outerFill, res.refAccent);
+      assert.equal(res.directResult.hasFo1Katex, true);
+      assert.equal(res.directResult.hasFo2Katex, true);
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
