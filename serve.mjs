@@ -314,7 +314,7 @@ function serve() {
 
 async function handle(req, res) {
   const url = new URL(req.url, BASE);
-  if (url.pathname === '/__vl') return json(res, 200, { app: APP, pid: process.pid, code: CODE });
+  if (url.pathname === '/__vl') return json(res, 200, { app: APP, pid: process.pid, code: CODE, busy: LIVE_ASKS.size > 0 }); // busy：上线脚本等回答写完再重启
   // 页面用的几个开源库（Markdown、清理 HTML、公式），放在本机，不从网上取
   if (url.pathname.startsWith('/_vendor/') && req.method === 'GET') return sendVendor(req, res, url.pathname.slice(9));
   const parts = url.pathname.split('/').filter(Boolean);
