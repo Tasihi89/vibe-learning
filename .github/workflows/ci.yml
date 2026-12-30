@@ -34,6 +34,7 @@ jobs:
           - name: syntax and layout
             run: |
               bash scripts/check-syntax.sh
+              npm run lint:code
               node check.mjs test/fixtures/ci-sample
               VL_CHECK_SKIP_SVG_AUTOFIT=1 node check.mjs test/fixtures/ci-sample
           - name: eval dry-run

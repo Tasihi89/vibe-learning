@@ -1,0 +1,33 @@
+{
+  "access.mjs": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "serve.mjs": {
+    "max-lines-per-function": {
+      "count": 2
+    },
+    "no-unused-vars": {
+      "count": 6
+    }
+  },
+  "test-home-index.mjs": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "view-schema.mjs": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "visual-validator.mjs": {
+    "max-lines-per-function": {
+      "count": 2
+    },
+    "no-unused-vars": {
+      "count": 1
+    }
+  }
+}
