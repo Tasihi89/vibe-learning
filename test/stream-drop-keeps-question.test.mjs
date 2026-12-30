@@ -42,6 +42,7 @@ process.stdin.resume().on('end', () => setTimeout(() => {
   const r = await fetch(base + '/t1/api/ask', { method: 'POST', signal: ctl.signal, headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify({ turns: [{ role: 'user', content: '问' }], qa: { id, q: '问', at: new Date().toISOString() } }) });
   assert.equal(r.status, 200);
   await sleep(800);
+  assert.equal((await (await fetch(base + '/__vl')).json()).busy, true, '回答还在写，上线脚本要等');
   ctl.abort(); // 掐断，像手机锁屏
   await sleep(2000); // 页面 serverKept 也等 2 秒
   const rev = await (await fetch(base + '/t1/api/rev', { cache: 'no-store' })).json();
