@@ -67,7 +67,7 @@
 - 想要的是少。加功能前先问学习者；页面上不放操作说明类的文字。`docs/design.md` 里记着试过、去掉了的东西。
 - 回答格式和发给 AI 的材料里，不写要不要读文件、要不要上网查，让它自己安排。
 - 改了 `serve.mjs`、`render.mjs`、`access.mjs` 或 `permissions.mjs`，服务又正开着（`curl --noproxy '*' 127.0.0.1:4178/__vl` 有回应、`code` 和现在的文件对不上），改完重启一次：打开「Vibe Learning」应用（`open -a "Vibe Learning"`），它发现代码变了会自己重启。页面会自己刷新，服务不会。
-- 只在本地提交 git，推送前问学习者。提交说明、代码注释、文档会公开，不写学习者个人的事和他的原话。
+- 只在本地提交 git，推送前问学习者。开了 PR 也不自己合，等学习者说合；会自动合并的只有 Stitch 的 PR。提交说明、代码注释、文档会公开，不写学习者个人的事和他的原话。
 - 登录和权限只改 `access.mjs`、`permissions.mjs`，别的文件不自己开端口、不直接起 AI；`test/access-guard.test.mjs` 守着。碰了这几个文件的 PR 不会自动合并。
 - 定下来的设计决定，写进 `docs/design.md`，写清原因。
 

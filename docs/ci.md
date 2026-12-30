@@ -123,9 +123,9 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 `stitch-auto-merge.yml` 会合并同时满足这些条件的 PR，没有人先看：
 
 - 是 Stitch 的应用账号开的（认账号编号，不认标题和分支名），分支在本仓库，要合进 `main`，不是草稿。
-- `test` 和 `eval` 都通过，别的检查也没有失败或没跑完的，和 `main` 没有冲突。`eval` 分数低也算通过，它只拦跑不起来的情况。
+- `test` 和 `eval` 都通过，别的检查也没有失败或没跑完的，和 `main` 没有冲突。`eval` 分数低也算通过；跑不起来，或者有题没答出来，就不通过。碰上断网这类偶然情况，在那次运行里点 Re-run failed jobs 重跑。
 - 没碰下面三类文件。完整名单在工作流的 `SENSITIVE` 里：
-  - 管合并的规则：`.github/` 等 `.git*`、`AGENTS.md` 这类给 AI 的说明。
+  - 管合并的规则：`.github/` 等 `.git*`、`AGENTS.md` 这类给 AI 的说明、ESLint 的配置和旧问题登记、`eval/`。
   - 外来的东西：依赖、第三方库、安装脚本、`scripts/`。
   - 登录和权限：`access.mjs`、`permissions.mjs`，和守着它们的测试。
 - 没有 `hold` 标签。
@@ -150,3 +150,12 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 - **拦住一个 PR**：贴 `hold` 标签（没有就先建一个）。
 - **整个关掉**：Actions → stitch-auto-merge → 右上角 `…` → Disable workflow。
 - **先看看会合哪些**：Actions → stitch-auto-merge → Run workflow，保持 `dry_run` 勾着。
+
+## 保护 main
+
+GitHub 上给 `main` 设了一条规则（仓库 Settings → Rules → Rulesets），对所有人都一样，没有例外名单：
+
+- 提交上没有通过的 `test`（要是 GitHub Actions 跑出来的），就进不了 `main`，直接推和合并 PR 都算。
+- 不能强推，不能删掉 `main`。
+
+没有勾「必须通过 PR」：自动合并是把测过的提交直接快进到 `main`，勾了它就合不了。也没有要求 PR 先带上最新的 `main`。改 `ci.yml` 时别给 `test` 这个 job 改名，不然谁都合不了。
