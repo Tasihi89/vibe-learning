@@ -455,7 +455,7 @@ export function validateBlockMath(b, opts = {}) {
 }
 
 // 检查 JSON 块之外的区间是否残留非空白文本（忽略纯空白与可选 Markdown 代码围栏标记）
-function hasNonFenceResidual(segment) {
+export function hasNonFenceResidual(segment) {
   if (!segment) return false;
   const cleaned = segment
     .split(/\r?\n/)
