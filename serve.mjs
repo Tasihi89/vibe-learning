@@ -18,7 +18,7 @@ import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopicAsync, codeRevAsync, listTopicSlugsAsync, statTopicLightFingerprint, sameLightFingerprint, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
-import { SVG_POLICY, createGateMap, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, appendMathErrorTelemetry, summarizeTelemetry, isAskBack } from './visual-validator.mjs';
+import { SVG_POLICY, createGateMap, fixEscapes, hasNonFenceResidual, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, appendMathErrorTelemetry, summarizeTelemetry, isAskBack } from './visual-validator.mjs';
 import { HOST, UPLOAD_NAME, createAccess, randomToken, validAppToken, COMPRESS_MIN_BYTES, pickEncoding, compressBufferAsync, variantEtag, sendCompressed } from './access.mjs';
 import { appRule, createPermissions, grantTools, isPathInsideDir, topicFile } from './permissions.mjs';
 import { repairAnswer } from './answer-repair.mjs';
@@ -3814,9 +3814,9 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
       }
       lastValidation = rep.validation;
     }
-    console.log(new Date().toISOString(), '定向修图结束', path.basename(dir), qa?.id || '-', `targets=${rep.targets} repaired=${rep.repaired} best_effort=${rep.bestEffort} dropped=${rep.dropped} inserted=${rep.inserted} calls=${rep.calls} ${Date.now() - t0}ms`, rep.validation?.ok ? 'ok' : (rep.validation?.errors || []).join('；'));
+    console.log(new Date().toISOString(), '定向修图结束', path.basename(dir), qa?.id || '-', `targets=${rep.targets} repaired=${rep.repaired} best_effort=${rep.bestEffort} dropped=${rep.dropped} inserted=${rep.inserted} calls=${rep.calls}${rep.strippedOuterChars ? ` stripped_outer_chars=${rep.strippedOuterChars}` : ''} ${Date.now() - t0}ms`, rep.validation?.ok ? 'ok' : (rep.validation?.errors || []).join('；'));
     if (sentryOn()) {
-      const info = { slug: path.basename(dir), node_id: qa0 ? qa0.id : '', thread: th, targets: rep.targets, repaired_blocks: rep.repaired, best_effort_blocks: rep.bestEffort, dropped_blocks: rep.dropped, inserted_blocks: rep.inserted, repair_calls: rep.calls, repair_rounds: rep.rounds, repair_ms: Date.now() - t0, initial_errors: (initialValidation?.errors || []).slice(0, 10), final_errors: (rep.validation?.errors || []).slice(0, 10), details: rep.details.slice(0, 12) };
+      const info = { slug: path.basename(dir), node_id: qa0 ? qa0.id : '', thread: th, targets: rep.targets, repaired_blocks: rep.repaired, best_effort_blocks: rep.bestEffort, dropped_blocks: rep.dropped, inserted_blocks: rep.inserted, stripped_outer_chars: rep.strippedOuterChars || 0, repair_calls: rep.calls, repair_rounds: rep.rounds, repair_ms: Date.now() - t0, initial_errors: (initialValidation?.errors || []).slice(0, 10), final_errors: (rep.validation?.errors || []).slice(0, 10), details: rep.details.slice(0, 12) };
       crumb('repair', 'targeted repair ' + (rep.validation?.ok ? 'ok' : 'partial'), info);
       if (!rep.cancelled && (!rep.validation?.ok || rep.dropped || rep.bestEffort)) {
         report('定向修图没全修好：修好 ' + rep.repaired + '，照原样留 ' + rep.bestEffort + '，去掉 ' + rep.dropped, { level: 'warning', tags: { phase: 'repair', mode, error_code: rep.dropped ? 'repair_dropped' : 'repair_partial' }, extra: info, fingerprint: ['answer-repair', mode, rep.dropped ? 'dropped' : 'partial'] });
@@ -3974,12 +3974,13 @@ function stripSvgProlog(src) {
 // 解析完再统一交给共享视觉校验器 validateBlocks 跑全部质量门禁（含 SVG 完整性/对比度与非 SVG 结构化视图 Schema 校验，与 MCP 通道保持一致）。
 function checkAnswer(text, opts = {}) {
   const isCard = !!(opts && opts.card === true);
+  const src = String(text ?? '');
   const objs = [];
-  let depth = 0, start = -1, inStr = false, escp = false, n = 0, repaired = false;
+  let depth = 0, start = -1, lastEnd = 0, inStr = false, escp = false, n = 0, repaired = false;
   // 解析失败时各门禁全算未通过（和 validateAnswer 解析失败时的 gates 一致）
   const fail = (msg) => ({ ok: false, objs, error: msg, errors: [msg], warnings: [], gates: createGateMap(false), repaired });
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
     if (inStr) {
       if (escp) escp = false;
       else if (ch === '\\') escp = true;
@@ -3987,12 +3988,19 @@ function checkAnswer(text, opts = {}) {
       continue;
     }
     if (ch === '"') { if (depth > 0) inStr = true; continue; }
-    if (ch === '{') { if (depth === 0) start = i; depth++; }
-    else if (ch === '}' && depth > 0) {
+    if (ch === '{') {
+      if (depth === 0) {
+        if (hasNonFenceResidual(src.slice(lastEnd, i))) {
+          return fail('JSON 块外存在非空白残余文本，回答格式被破坏或混入了普通文本');
+        }
+        start = i;
+      }
+      depth++;
+    } else if (ch === '}' && depth > 0) {
       depth--;
       if (depth === 0) {
         n++;
-        const seg = text.slice(start, i + 1);
+        const seg = src.slice(start, i + 1);
         let o, err;
         try { o = JSON.parse(fixEscapes(seg)); } catch {
           try { o = JSON.parse(seg); } catch (e) { err = e; }
@@ -4004,12 +4012,16 @@ function checkAnswer(text, opts = {}) {
         }
         if (!o || typeof o !== 'object' || Array.isArray(o)) return fail('第 ' + n + ' 项不是 JSON 对象');
         objs.push(o);
+        lastEnd = i + 1;
         start = -1;
       }
     }
   }
   if (depth > 0) return fail('最后一个 JSON 对象没写完（大括号没闭合），回答可能被截断了');
   if (!objs.length) return fail('回答里没有一行 JSON（要照回答格式一行一个 JSON 对象）');
+  if (hasNonFenceResidual(src.slice(lastEnd))) {
+    return fail('JSON 块外存在非空白残余文本，回答格式被破坏或混入了普通文本');
+  }
   const usable = objs.filter((o) => (o.t === 'text' && typeof o.md === 'string' && o.md.trim()) || (o.t === 'view' && typeof o.kind === 'string') || (o.t === 'saved' && typeof o.path === 'string'));
   if (!usable.length) return fail('回答里的 JSON 对象没有一个是 text 或 view');
   const v = validateBlocks(objs, { requireView: true, card: isCard, askBack: opts?.askBack === true });
