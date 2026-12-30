@@ -15,7 +15,7 @@ const AsyncFunction = (async () => {}).constructor;
 const check = (name, conclusion = 'success') => ({ name, conclusion, status: conclusion ? 'completed' : 'in_progress', app: { slug: 'github-actions' }, id: 1 });
 const green = [check('test'), check('eval')];
 
-async function run({ behind = 1, ahead = 1, trialTest = 'success', mainChecks = green, prChecks = green, mainMoves = false, prMoves = false, refuse = false, label = '', dry = false, commented = false } = {}) {
+async function run({ behind = 1, ahead = 1, trialTest = 'success', mainChecks = green, prChecks = green, mainMoves = false, prMoves = false, refuse = false, label = '', dry = false, commented = false, file = 'template.html' } = {}) {
   const calls = { ref: [], dispatch: [], merge: [], comment: [], log: [], out: {}, deleted: 0 };
   let tested = false;
   const pr = () => ({
@@ -27,7 +27,7 @@ async function run({ behind = 1, ahead = 1, trialTest = 'success', mainChecks = 
   const lists = {
     checks: ({ ref }) => (ref === 'main1' ? mainChecks : ref === 'trial1' ? (tested = true, [check('test', trialTest)]) : prChecks),
     comments: () => (commented ? [{ user: { login: 'github-actions[bot]' }, body: '<!-- stitch-auto-merge main1 head1 -->' }] : []),
-    files: () => [{ filename: 'template.html' }],
+    files: () => [{ filename: file }],
     pulls: () => [pr()],
   };
   const github = {
@@ -95,6 +95,14 @@ test('自动合：没测过、测红、main 或 PR 变了、被拒绝时，main 
     assert.equal(c.out.merged, undefined, name);
   }
   assert.equal((await run({ trialTest: 'failure' })).comment.length, 1);
+});
+
+test('自动合：改了检查自己的规则，要人看', async () => {
+  for (const file of ['eslint.config.mjs', 'eslint-suppressions.json', 'eval/visual-eval.mjs', 'eval/questions.json']) {
+    const c = await run({ file });
+    assert.deepEqual(c.ref, [], file);
+    assert.match(c.log.join('\n'), /要人看/, file);
+  }
 });
 
 test('自动合：合完只启动下一轮，工作流里没有别的地方会动 main', () => {
