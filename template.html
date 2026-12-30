@@ -5028,6 +5028,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (VLS && allStepSvgs.length) {
       if (typeof VLS.tightenMathFOsBatch === 'function') VLS.tightenMathFOsBatch(allStepSvgs);
       else allStepSvgs.forEach((svg) => VLS.tightenMathFOs(svg));
+      if (typeof VLS.guardTextAlignmentBatch === 'function') VLS.guardTextAlignmentBatch(allStepSvgs);
+      else if (typeof VLS.guardTextAlignment === 'function') allStepSvgs.forEach((svg) => VLS.guardTextAlignment(svg));
       if (typeof VLS.resetTextNudgesBatch === 'function') VLS.resetTextNudgesBatch(allStepSvgs);
       else allStepSvgs.forEach((svg) => VLS.resetTextNudges(svg));
     }
